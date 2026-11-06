@@ -213,6 +213,18 @@ def scan_legacy(root, registry, generated=frozenset()):
     legacy_to_id = {row.legacy: row.id for row in registry.rows if row.legacy}
     tokens = sorted(set(guard.forbidden_tokens) | set(legacy_to_id), key=lambda value: (-len(value), value))
     audit["tokens"] = tokens
+    ambiguous = guard.ambiguous_tokens
+    if ambiguous:
+        unknown = sorted(set(ambiguous) - set(tokens))
+        if unknown:
+            raise LedgerError(
+                "ERR_CONFIG", "legacy_guard.ambiguous_tokens names tokens that are neither "
+                f"forbidden_tokens nor registry legacy values: {', '.join(unknown)}",
+                category="configuration")
+        # Present only when declared, so configurations without it keep their output.
+        audit["ambiguous_tokens"] = {token: list(scope) for token, scope in sorted(ambiguous.items())}
+        audit["ambiguous_suppressed"] = []
+        audit["ambiguous_suppressed_count"] = 0
     if not tokens:
         return [], audit
     pattern = re.compile(r"(?<![\w-])(?:" + "|".join(re.escape(token) for token in tokens) + r")(?![\w-])")
@@ -262,6 +274,14 @@ def scan_legacy(root, registry, generated=frozenset()):
                 if _masked_by_columns(line, match.start(), match.end(), rel, guard.column_masks):
                     continue
                 token = match[0]
+                if token in ambiguous and not _matches_any(rel, ambiguous[token]):
+                    # Outside the token's declared scope it is ordinary text (H2, D3): counted
+                    # and listed in the audit, not reported.
+                    audit["ambiguous_suppressed_count"] += 1
+                    if len(audit["ambiguous_suppressed"]) < 50:
+                        audit["ambiguous_suppressed"].append(
+                            {"file": rel, "line": number, "column": match.start() + 1, "token": token})
+                    continue
                 entity = legacy_to_id.get(token, token)
                 issues.append(Issue(
                     "ERR_RETIRED_CODE", f"{rel}:{number}:{match.start() + 1}", entity,
