@@ -54,6 +54,9 @@ class LegacyGuardConfig:
     column_masks: dict[str, list[int]] = field(default_factory=dict)
     fence_exemptions: list[str] = field(default_factory=list)
     string_line_exemptions: dict[str, list[int]] = field(default_factory=dict)
+    # A retired alias that is also ordinary text elsewhere (H2, D3) is reported only in the
+    # files its globs declare; hits elsewhere are counted in the audit, never dropped silently.
+    ambiguous_tokens: dict[str, list[str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -78,6 +81,13 @@ class LetterLabelGuardConfig:
     enabled: bool = False
     scope_globs: list[str] = field(default_factory=lambda: ["*.md", "**/*.md"])
     exclude_globs: list[str] = field(default_factory=list)
+    # Literal tokens per label kind that are domain terms, not ordinals (3d, 8b, (c)); each
+    # allowed hit is listed in the audit.
+    allowed_tokens: dict[str, list[str]] = field(default_factory=dict)
+
+
+# Label kinds an allow-list may name.  Section pointers and step numbers are always labels.
+ALLOWABLE_LABEL_KINDS = ("heading", "list", "table", "inline")
 
 
 @dataclass
@@ -160,7 +170,7 @@ class LedgerConfig:
             fail("legacy_guard must be a table")
         allowed_guard = {"enabled", "scope_globs", "exclude_globs", "forbidden_tokens",
                          "file_exemptions", "column_masks", "fence_exemptions",
-                         "string_line_exemptions"}
+                         "string_line_exemptions", "ambiguous_tokens"}
         if set(guard_data) - allowed_guard:
             fail("Unknown legacy_guard field")
         guard = LegacyGuardConfig()
@@ -186,6 +196,15 @@ class LedgerConfig:
                 and len(set(columns)) == len(columns)
                 for path, columns in value.items()):
                 fail(f"legacy_guard.{key} must map safe globs to distinct positive integer arrays")
+        # Whether each key is a guarded token is checked by scan_legacy, which also knows the
+        # registry's legacy values.  An empty glob list would retire the guard for that token.
+        if not isinstance(guard.ambiguous_tokens, dict) or not all(
+                _guard_token(token) and isinstance(scope, list) and scope
+                and all(_guard_glob(x) for x in scope) and len(set(scope)) == len(scope)
+                for token, scope in guard.ambiguous_tokens.items()):
+            fail("legacy_guard.ambiguous_tokens must map literal tokens to nonempty arrays of "
+                 "distinct safe globs where the token is still reported")
+        guard.ambiguous_tokens = {token: list(scope) for token, scope in guard.ambiguous_tokens.items()}
         cfg.legacy_guard = guard
         exemptions = data.get("reference_exemptions", {})
         if not isinstance(exemptions, dict) or not all(
@@ -266,13 +285,15 @@ def _load_naming_guards(cfg, data, fail):
             setattr(guard, key, globs("full_name_guard", key, value))
     cfg.full_name_guard = guard
 
-    section = table("letter_label_guard", {"enabled", "scope_globs", "exclude_globs"})
+    section = table("letter_label_guard", {"enabled", "scope_globs", "exclude_globs", "allowed_tokens"})
     labels = LetterLabelGuardConfig()
     for key, value in section.items():
         if key == "enabled":
             if type(value) is not bool:
                 fail("letter_label_guard.enabled must be boolean")
             labels.enabled = value
+        elif key == "allowed_tokens":
+            labels.allowed_tokens = _allowed_label_tokens(value, fail)
         else:
             setattr(labels, key, globs("letter_label_guard", key, value))
     cfg.letter_label_guard = labels
@@ -289,6 +310,28 @@ def _load_naming_guards(cfg, data, fail):
     cfg.naming_baseline = baseline
     cfg.naming_configured = any(name in data for name in ("full_name_guard", "letter_label_guard",
                                                           "naming_baseline"))
+
+def _allowed_label_tokens(value, fail):
+    """{kind: [token, ...]}: literal tokens only, each one the guard reports as that kind."""
+    from .naming import reports_label  # naming imports this module; resolve at call time
+    kinds = ", ".join(ALLOWABLE_LABEL_KINDS)
+    if not isinstance(value, dict) or set(value) - set(ALLOWABLE_LABEL_KINDS):
+        fail(f"letter_label_guard.allowed_tokens must be a table keyed by label kind ({kinds}); "
+             "section pointers and step numbers cannot be allowed")
+    allowed = {}
+    for kind, tokens in value.items():
+        if (not isinstance(tokens, list) or not tokens
+                or not all(_guard_token(t) and not any(ch.isspace() for ch in t) for t in tokens)
+                or len(set(tokens)) != len(tokens)):
+            fail(f"letter_label_guard.allowed_tokens.{kind} must be a nonempty array of distinct "
+                 "literal tokens without spaces")
+        for token in tokens:
+            if not reports_label(kind, token):
+                fail(f"letter_label_guard.allowed_tokens.{kind}: {token!r} is not a {kind} label the "
+                     "guard reports; copy the token exactly from an ERR_LETTER_LABEL reason")
+        allowed[kind] = list(tokens)
+    return allowed
+
 
 def find_config_file(start_dir=None):
     current = (start_dir or Path.cwd()).resolve()
