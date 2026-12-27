@@ -1,0 +1,68 @@
+# Shared type catalog for research projects (`[ledger] extends = "research"`).
+# The table name is the canonical spelling; aliases are other spellings of the same type,
+# resolved to it everywhere (never a second counter). A project lists the types it uses as
+# [types.NAME] tables (an empty table takes everything from here) and may override fields.
+
+[types.TASK]
+description = "工作项：要做的一件事"
+allowed_statuses = ["BACKLOG", "READY", "IN_PROGRESS", "BLOCKED", "DONE", "DROPPED"]
+
+[types.ISSUE]
+description = "问题：发现的缺陷或待查的疑点；由某个工作项解决"
+allowed_statuses = ["OPEN", "INVESTIGATING", "RESOLVED", "WONT_FIX"]
+
+[types.DEC]
+description = "决定：某一时刻作出的选择及理由；不改写，只由新决定取代"
+aliases = ["DECISION"]
+allowed_statuses = ["DRAFT", "ACTIVE", "DORMANT", "RETIRED"]
+
+[types.RULE]
+description = "规则：对以后所有工作长期有效的约束"
+allowed_statuses = ["DRAFT", "IN_FORCE", "SUPERSEDED"]
+
+[types.GATE]
+description = "判据门：绑在某个产物上、可机判的通过或不通过条件"
+allowed_statuses = ["DRAFT", "IN_FORCE", "SUPERSEDED"]
+
+[types.EXP]
+description = "实验：先声明判据再运行的一次实验"
+aliases = ["EXPERIMENT"]
+allowed_statuses = ["PLANNED", "RUNNING", "VALIDATING", "DONE", "FAILED", "INVALID", "CANCELLED"]
+
+[types.ANLY]
+description = "分析：对已有结果或文献的整理与读数"
+aliases = ["ANALYSIS"]
+allowed_statuses = ["DRAFT", "DONE", "SUPERSEDED"]
+
+[types.DATA]
+description = "数据集：冻结并按摘要绑定的数据"
+aliases = ["DATASET"]
+allowed_statuses = ["DRAFT", "IN_FORCE", "SUPERSEDED"]
+
+[types.MODEL]
+description = "模型：训练得到或外部引入的模型产物"
+allowed_statuses = ["DRAFT", "IN_FORCE", "SUPERSEDED"]
+
+[types.DOC]
+description = "文档：作为证据载体的文件（授权页、裁定书、附录）"
+aliases = ["DOCUMENT"]
+allowed_statuses = ["DRAFT", "IN_FORCE", "SUPERSEDED"]
+
+[types.HYP]
+description = "假设：检验前的预测"
+aliases = ["HYPOTHESIS"]
+allowed_statuses = ["PROPOSED", "SUPPORTED", "REFUTED", "SUPERSEDED", "DROPPED"]
+
+[types.CLAIM]
+description = "主张：论文里的陈述"
+allowed_statuses = ["PROPOSED", "SUPPORTED", "REJECTED", "DROPPED"]
+
+[types.CAND]
+description = "选题候选"
+aliases = ["CANDIDATE"]
+allowed_statuses = ["SELECTED", "BACKUP", "REJECTED", "MERGED"]
+
+[types.PUB]
+description = "发表物：预印本或投稿的一个版本"
+aliases = ["PUBLICATION"]
+allowed_statuses = ["DRAFT", "SUBMITTED", "UNDER_REVIEW", "REVISION", "ACCEPTED", "PUBLISHED", "WITHDRAWN"]

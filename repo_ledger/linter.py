@@ -5,6 +5,7 @@ import itertools
 from pathlib import Path
 import re
 from .errors import Issue, LedgerError
+from .ids import classify, reference_pattern
 from .git import inventory, safe_file
 
 # Pages written by repo-ledger index are registry content; with [index] check = true a page that
@@ -98,11 +99,18 @@ def scan(root, registry, generated=frozenset()):
                                       for path, tokens in cfg.reference_exemptions.items()},
              "suppressed": [], "scanned": [], "excluded": []}
     issues = []
-    prefixes = "|".join(re.escape(t) for t in cfg.types)
     # The left boundary is tested in Python: a leading look-behind stops the regex engine from
     # skipping ahead on the first letters, which made this scan several times slower.
-    pattern = re.compile(rf"(?:{prefixes})-[0-9]+(?![\w-])")
+    pattern = reference_pattern(cfg)
     known = {r.id for r in registry.rows}
+    namespaced = cfg.namespaces.configured
+    aliased = bool(cfg.type_aliases())
+    if namespaced:
+        # Added only with [namespaces]; every existing field is unchanged otherwise.
+        audit["namespaces"] = {"default": cfg.namespaces.default,
+                               "former": list(cfg.namespaces.keys[cfg.namespaces.default].former),
+                               "external": list(cfg.namespaces.external),
+                               "foreign_references": [], "foreign_count": 0}
     exemptions = [(path, set(tokens)) for path, tokens in cfg.reference_exemptions.items()
                   if cfg.reference_exemptions]
     for rel in sorted(tracked | new):
@@ -132,11 +140,31 @@ def scan(root, registry, generated=frozenset()):
             token = match[0]
             if token in known or (match.start() and _LEFT_JOINED.match(content, match.start() - 1)):
                 continue
+            resolved = None
+            if namespaced or aliased:
+                resolved = classify(cfg, match["ns"] if namespaced else "", match["type"], match["num"])
+                if resolved.kind == "local" and resolved.local_id in known:
+                    continue
             if starts is None:
                 starts = list(itertools.accumulate(
                     (len(part) for part in content.splitlines(keepends=True)), initial=0))
             number = bisect.bisect_right(starts, match.start())
             column = match.start() - starts[number - 1] + 1
+            if resolved is not None and resolved.kind == "foreign":
+                # Another project's ID: recorded for audit; snapshots that verify it come later.
+                ns_audit = audit["namespaces"]
+                ns_audit["foreign_count"] += 1
+                if len(ns_audit["foreign_references"]) < 50:
+                    ns_audit["foreign_references"].append(
+                        {"file": rel, "line": number, "column": column, "token": token})
+                continue
+            if resolved is not None and resolved.kind == "unknown_namespace":
+                issues.append(Issue("ERR_UNKNOWN_NAMESPACE", f"{rel}:{number}:{column}", token,
+                                    f"Project key {resolved.namespace} is neither this ledger's key "
+                                    "nor a declared external key",
+                                    "Fix the project key, or add it to [namespaces] external if it is "
+                                    "another project's key."))
+                continue
             exemption = next((tokens for path, tokens in exemptions
                               if _matches_glob(rel, path) and token in tokens), None)
             if exemption is not None:
@@ -293,8 +321,13 @@ def lint_all(root, registry):
     if registry.config.index.check:
         from .index import verify_configured_index
         index_issues, _, generated = verify_configured_index(root, registry.config)
+    public_issues = []
+    if registry.config.public_guard.enabled:
+        from .public import scan_public
+        public_issues = scan_public(root, registry)[0]
     return (check_registry_invariants(registry, root) + scan(root, registry, generated)[0]
-            + scan_legacy(root, registry, generated)[0] + index_issues + scan_naming(root, registry)[0])
+            + scan_legacy(root, registry, generated)[0] + index_issues + scan_naming(root, registry)[0]
+            + public_issues)
 
 def aggregate(issues):
     groups = {}

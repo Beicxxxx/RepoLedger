@@ -15,7 +15,7 @@ Canonical instructions for all coding harnesses. Keep this file <= 65 lines.
 3. Inspect `.ledger/ENTITY_REGISTRY.md` and the relevant tests. No remote issue tracker is assumed.
 
 ## Invariants
-- TYPE-N: uppercase type, no zero padding, per-type monotonic, append-only.
+- TYPE-N: uppercase type, no zero padding, per-type monotonic, append-only. With [namespaces] the canonical form is KEY-TYPE-N (docs/namespaces.md); a key is 1-5 A-Z/0-9 with a letter, a one-character key is a domain hub, former keys stay resolvable and are never reassigned.
 - legacy is an immutable historical alias: non-empty values are unique; decode old references to the current ID.
 - Gaps are allowed by default; never recycle or renumber issued entities.
 - Drafts, task briefs and reviews do not mint IDs; allocate only when the landing change can carry the row and ID together.
@@ -25,7 +25,8 @@ Canonical instructions for all coding harnesses. Keep this file <= 65 lines.
 - check is read-only and must not auto-register unknown references.
 - Retired-code checks use enumerated literal tokens, declared scope and narrow exemptions; the guard must be aggregated by check.
 - The allocation lock protects one write, not uniqueness across clones; duplicate IDs must remain a visible check failure.
-- The only spelling equivalence is TYPE_N in code/JSON versus TYPE-N in prose; consumers must not silently invent variants.
+- Spelling equivalences are only: TYPE_N in code/JSON versus TYPE-N in prose, declared type aliases (one counter), and this ledger's own or former project-key prefix; consumers must not silently invent others.
+- The public guard scans every character of declared published files, code and comments included; its exemptions are exact file-and-token pairs.
 - Accepted registry layouts are exactly the canonical ten-column, the project owner-layout ten-column, and the legacy nine-column header; never guess an unknown header.
 - independent_order only decouples the render-only plan position; it never lets order carry identity, status or completion.
 - Narrow reference exemptions are declared per file and literal token, and their hits stay visible in the audit.

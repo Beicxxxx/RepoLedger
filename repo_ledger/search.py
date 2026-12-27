@@ -27,10 +27,18 @@ def search_entities(registry, query, limit=5):
     _validate(query, limit)
     needle = query.casefold()
     ranked = []
+    # An equivalent spelling of a local ID (project key, former key, type alias) is an exact hit.
+    from .ids import resolve
+    config = getattr(registry, "config", None)
+    resolved = resolve(config, query.strip()) if config is not None else None
+    exact_id = resolved.local_id if resolved is not None and resolved.kind == "local" else ""
 
     for position, row in enumerate(registry.rows):
         fields = {field: getattr(row, field) for field in ("id", "name", "legacy")}
         folded = {field: value.casefold() for field, value in fields.items()}
+        if row.id == exact_id and row.id != query:
+            ranked.append((0, position, row))
+            continue
         if not any(needle in value for value in folded.values()):
             continue
 
