@@ -118,6 +118,9 @@ repo-ledger check --json
 | `repo-ledger check-naming --emit-baseline` | 打印当前历史文字违规的基线行（只打印，不写文件；守卫尚未开启时也照样评估，便于先建基线再开守卫） |
 | `repo-ledger check-public [--stdin] --json` | 对外检查：声明为对外的文件（或标准输入）里出现内部编号即报错；见[项目代号与对外检查](docs/namespaces.md) |
 | `repo-ledger migrate-namespace --map TASK-11..16=ECP --json` | 迁移预览：把共用账本改成多课题账本前，列出新编号、关系改写、未分配行、冲突、下一个编号和正文里的旧写法；只读 |
+| `repo-ledger export [--check]` | 把本账本的编号导出为确定的 JSON，供别的项目做快照 |
+| `repo-ledger external sync\|status` | 把别的项目的导出复制成本仓库的快照；或查看快照是否过期 |
+| `repo-ledger total --out FILE [--check]` | 生成各项目编号总表（本账本加全部快照） |
 | `repo-ledger tree [ID] [--type TYPE] [--all] [--json]` | 父子树：给 ID 时只列该实体的祖先与子树，`--type` 只列该类型的顶层实体，`--all` 也列非 ACTIVE 的决定；同级按类型声明顺序、计划位置、ID 数字排序 |
 | `repo-ledger index --out docs/ledger-index` | 为每个已声明类型写一页 Markdown 目录，另写总览页；省略 `--out` 时读 `[index] out_dir` |
 | `repo-ledger index --check` | 在内存中重新生成并与磁盘逐字节比较，列出缺失、过期与多余页面；不写任何文件 |
@@ -262,7 +265,8 @@ Agent A 在交接文档中引用 `TASK-1`，Agent B 读取运行上下文后执�
 | 多 worktree 或跨克隆铸号 | 不支持；linked worktree 分配明确拒绝 |
 | 项目代号、曾用代号、外部代号审计、类别别名、共用类别目录、对外检查 | 已实现，按项目开启 |
 | 多课题账本（每个代号各自计数）、迁移预览 | 已实现；迁移只出预览 |
-| 跨仓库快照核对、编号总表、迁移正式执行、代号改名命令 | 未实现（后续步骤） |
+| 导出、跨仓库快照核对、代号不重复检查、编号总表 | 已实现；快照过期只提示 |
+| 迁移正式执行、代号改名命令 | 未实现（后续步骤） |
 
 `check` 通过仅表示**本次工作树配置范围内的校验通过**。扫描期间并发编辑不提供一致性快照保证。编号回退保护依赖保留主工作区的 `.git` 高水位元数据，不能视为跨克隆原子分配保证。
 

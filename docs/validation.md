@@ -125,3 +125,12 @@ TASK-6 多课题账本与迁移预览。环境：Linux 云端会话，Python 3.1
 - 全套：改动前 446 passed；改动后 464 passed（新增 18）。
 - 未开启时的回归：五个项目仓库的 `check --json` 输出与第 1 步之前的主分支逐字节相同。
 - 试运行：在 cjk-font-cross-family-adaptation 的临时副本上运行迁移预览（全部类别映射到 CFA），结果为 BLOCKED，原因是三条 CLAIM 的 legacy 列已有别名；正文里有 44 处旧写法，其中 40 处在退役代号守卫范围内。工作树无任何改动。这也说明单课题仓库应写 `default`，不必迁移。
+
+## 导出、跨仓库快照核对与编号总表（2026-12-27）
+
+TASK-7 导出、跨仓库快照核对与编号总表。环境：Linux 云端会话，Python 3.13.18。
+
+- 新增 `tests/test_external.py` 11 个用例：导出确定且受 `check` 核对、同步后按快照核对带代号的外部编号（曾用代号、类别别名、本仓库未声明的类别、找不到时写明快照）、快照过期只由 `external status` 提示而 `check` 仍通过、`lookup` 从快照回答、快照缺失时检查不完整、代号跨项目重复报错、编号总表的生成与 `--check` 与拒绝覆盖手写文件、配置校验。
+- 全套：改动前 464 passed；改动后 475 passed（新增 11）。
+- 未开启时的回归：五个项目仓库的 `check --json` 输出与第 1 步之前的主分支逐字节相同。
+- 试运行（均在临时改动或副本上，已复原）：在 font-repertoire-expansion 的克隆上临时加 `[namespaces]` 与 `[export]`，导出 762 个编号（含归档表）、11 个类别；把这份导出作为 cjk-font-cross-family-adaptation 副本的快照，`FRX-TASK-33`、`FRX-DECISION-65` 核对通过，`FRX-TASK-9999` 报未登记；`lookup FRX-TASK-33` 返回「预训练 ×2」；总表列出 CFA 15 个、FRX 762 个编号。

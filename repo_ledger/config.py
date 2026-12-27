@@ -145,6 +145,20 @@ class PublicGuardConfig:
 
 
 @dataclass
+class ExportConfig:
+    """Optional [export]: where repo-ledger export writes this ledger's ID list for other projects."""
+    path: str = ""
+    check: bool = False
+
+
+@dataclass
+class ExternalSnapshot:
+    """One [[external]] entry: a committed copy of another project's export."""
+    snapshot: str
+    source: str = ""
+
+
+@dataclass
 class LedgerConfig:
     schema_version: str = "1.0"
     registry_path: str = ".ledger/ENTITY_REGISTRY.md"
@@ -162,10 +176,17 @@ class LedgerConfig:
     naming_baseline: NamingBaselineConfig = field(default_factory=NamingBaselineConfig)
     namespaces: NamespaceConfig = field(default_factory=NamespaceConfig)
     public_guard: PublicGuardConfig = field(default_factory=PublicGuardConfig)
+    export: ExportConfig = field(default_factory=ExportConfig)
+    externals: list = field(default_factory=list)
     extends: str = ""
     # True when ledger.toml has any naming table; check adds its naming audit only then.
     naming_configured: bool = False
     types: dict = field(default_factory=dict)
+
+    def data_files(self):
+        """Export and snapshot files: ID data read separately, never scanned as prose."""
+        files = [self.export.path] if self.export.path else []
+        return files + [entry.snapshot for entry in self.externals]
 
     def type_aliases(self):
         """Map every alias spelling to its declared type name."""
@@ -199,7 +220,7 @@ class LedgerConfig:
             fail(str(exc))
         if set(data) - {"ledger", "types", "legacy_guard", "reference_exemptions", "index",
                         "full_name_guard", "letter_label_guard", "naming_baseline",
-                        "namespaces", "public_guard"}:
+                        "namespaces", "public_guard", "export", "external"}:
             fail("Unknown top-level configuration field")
         cfg = cls.default()
         section = data.get("ledger", {})
@@ -299,6 +320,7 @@ class LedgerConfig:
         _check_aliases(cfg.types, fail)
         _load_namespaces(cfg, data, fail)
         _load_public_guard(cfg, data, fail)
+        _load_federation(cfg, data, fail)
         _load_naming_guards(cfg, data, fail)
         return cfg
 
@@ -458,6 +480,40 @@ def _load_public_guard(cfg, data, fail):
     if guard.enabled and not guard.scope_globs:
         fail("public_guard.enabled = true requires scope_globs naming the published files")
     cfg.public_guard = guard
+
+
+def _load_federation(cfg, data, fail):
+    section = data.get("export")
+    if section is not None:
+        if not isinstance(section, dict) or set(section) - {"path", "check"}:
+            fail("export supports only path and check")
+        export = ExportConfig(section.get("path", ".ledger/export.json"), section.get("check", False))
+        if not relative_path(export.path) or not export.path.endswith(".json"):
+            fail("export.path must be a safe repository-relative .json file")
+        if type(export.check) is not bool:
+            fail("export.check must be boolean")
+        if not cfg.namespaces.configured:
+            fail("[export] needs [namespaces]: an export names its project key")
+        cfg.export = export
+    entries = data.get("external")
+    if entries is not None:
+        if not isinstance(entries, list) or not entries:
+            fail("external must be an array of tables: [[external]] snapshot = \"...\"")
+        if not cfg.namespaces.configured:
+            fail("[[external]] needs [namespaces] so that keyed references are recognised")
+        seen = set()
+        for entry in entries:
+            if not isinstance(entry, dict) or set(entry) - {"snapshot", "source"}:
+                fail("each [[external]] supports only snapshot and source")
+            snapshot, source = entry.get("snapshot"), entry.get("source", "")
+            if not relative_path(snapshot) or not snapshot.endswith(".json") or snapshot in seen:
+                fail("external.snapshot must be a distinct safe repository-relative .json file")
+            if not isinstance(source, str) or any(ord(c) < 32 for c in source):
+                fail("external.source must be a path string")
+            seen.add(snapshot)
+            cfg.externals.append(ExternalSnapshot(snapshot, source))
+        if cfg.export.path in seen or cfg.registry_path in seen:
+            fail("external.snapshot must differ from export.path and registry_path")
 
 
 def _load_naming_guards(cfg, data, fail):

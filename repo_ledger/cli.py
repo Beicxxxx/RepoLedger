@@ -169,7 +169,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="repo-ledger")
     commands = parser.add_subparsers(dest="command", required=True)
     for command in ("init", "allocate", "lookup", "search", "update", "check", "check-legacy",
-                    "check-naming", "check-public", "migrate-namespace", "tree", "index"):
+                    "check-naming", "check-public", "migrate-namespace", "export", "external", "total",
+                    "tree", "index"):
         p = commands.add_parser(command)
         p.add_argument("--root", type=Path)
         p.add_argument("--json", action="store_true")
@@ -210,6 +211,13 @@ def main(argv=None):
             p.add_argument("--type", help="show only top-level entities of this type and their descendants")
             p.add_argument("--all", action="store_true",
                            help="also show decisions that are not ACTIVE")
+        if command == "export":
+            p.add_argument("--check", action="store_true", help="compare with the file on disk; write nothing")
+        if command == "external":
+            p.add_argument("action", choices=["sync", "status"])
+        if command == "total":
+            p.add_argument("--out", required=True, type=Path, help="Markdown file to write, relative to the root")
+            p.add_argument("--check", action="store_true", help="compare with the file on disk; write nothing")
         if command == "migrate-namespace":
             p.add_argument("--map", action="append", default=[], dest="maps",
                            help="TYPE-A..B=KEY, TYPE-N=KEY or TYPE=KEY; repeat for each range")
@@ -276,6 +284,24 @@ def main(argv=None):
                 print(f"Updated {row.id} [{row.status}] {row.name}")
         elif args.command == "lookup":
             row = registry.lookup(args.entity_id)
+            if row is None and cfg.externals:
+                # Another project's ID: answer from its committed snapshot.
+                from .external import load_snapshots
+                from .ids import reference_pattern
+                snapshots, _ = load_snapshots(root, cfg)
+                pattern = reference_pattern(cfg, with_namespace=True,
+                                            extra_spellings={a for snap in snapshots for a in snap.aliases})
+                match = pattern.fullmatch(args.entity_id)
+                for snap in snapshots if match and match["ns"] else []:
+                    entity = snap.find(match["ns"], match["type"], match["num"])
+                    if entity is not None:
+                        found = {**entity, "project": snap.keys[match["ns"]], "snapshot": snap.path}
+                        if args.json:
+                            output(found)
+                        else:
+                            print(f"{found['id']} {found['name']} [{found['status']}] "
+                                  f"(project {found['project']}, from {snap.path})")
+                        return 0
             if row is None:
                 raise LedgerError("ERR_UNREGISTERED_ENTITY", "Entity not found",
                                   f"{display_path(root, registry.path)}:1:1", entity=args.entity_id)
@@ -320,6 +346,52 @@ def main(argv=None):
                     print(f"[{issue['code']}] {issue['location']} {issue['entity']}: {issue['reason']} "
                           f"(count={issue['count']}); {issue['suggestion']}")
             return 3 if not result["complete"] else int(bool(legacy_issues))
+        elif args.command == "export":
+            from .external import render_export
+            if not cfg.export.path:
+                raise LedgerError("ERR_CONFIG", "Add [export] path = \".ledger/export.json\" to ledger.toml",
+                                  category="configuration")
+            text = render_export(registry)
+            target = safe_file(root, cfg.export.path)
+            current = target.read_text(encoding="utf-8") if target.exists() else None
+            if args.check:
+                state = "fresh" if current == text else ("missing" if current is None else "stale")
+                output({"path": cfg.export.path, "state": state, "entities": len(registry.rows)})
+                return int(state != "fresh")
+            if current != text:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text, encoding="utf-8", newline="\n")
+            output({"path": cfg.export.path, "state": "unchanged" if current == text else "written",
+                    "entities": len(registry.rows)})
+        elif args.command == "external":
+            from .external import status as external_status, sync as external_sync
+            if not cfg.externals:
+                raise LedgerError("ERR_CONFIG", "No [[external]] snapshots are declared in ledger.toml",
+                                  category="configuration")
+            report = external_sync(root, cfg) if args.action == "sync" else external_status(root, cfg)
+            output({"action": args.action, "externals": report})
+        elif args.command == "total":
+            from .external import load_snapshots, render_total
+            snapshots, problems = load_snapshots(root, cfg)
+            if problems:
+                raise LedgerError(problems[0].code, problems[0].reason, problems[0].location,
+                                  category="incomplete")
+            text = render_total(registry, snapshots)
+            rel = args.out.as_posix()
+            target = safe_file(root, rel)
+            current = target.read_text(encoding="utf-8") if target.exists() else None
+            if current is not None and not current.startswith("<!-- sources-sha256:"):
+                raise LedgerError("ERR_TOTAL_OUT", f"{rel} exists and was not generated by repo-ledger total",
+                                  category="configuration")
+            if args.check:
+                state = "fresh" if current == text else ("missing" if current is None else "stale")
+                output({"path": rel, "state": state})
+                return int(state != "fresh")
+            if current != text:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text, encoding="utf-8", newline="\n")
+            output({"path": rel, "state": "unchanged" if current == text else "written",
+                    "projects": 1 + len(snapshots)})
         elif args.command == "migrate-namespace":
             from .migrate import preview
             result = preview(root, registry, args.maps)
@@ -403,6 +475,11 @@ def main(argv=None):
             if cfg.naming_configured:
                 # Added only when ledger.toml has a naming table; every existing field is unchanged.
                 audit["naming_guard"] = naming_audit
+            if cfg.export.check:
+                from .external import check_export
+                export_issues, export_audit = check_export(root, registry)
+                issues += export_issues
+                audit["export"] = export_audit
             if cfg.public_guard.enabled:
                 # Added only with [public_guard] enabled = true; every existing field is unchanged.
                 from .public import scan_public

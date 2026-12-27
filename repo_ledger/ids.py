@@ -26,13 +26,14 @@ class Resolved:
     number: str = ""
 
 
-def reference_pattern(cfg, with_namespace=None):
+def reference_pattern(cfg, with_namespace=None, extra_spellings=()):
     """Regex for ID mentions; the left boundary is tested by the caller.
 
     Without [namespaces] (and with_namespace left as None) the pattern has no key group, so
     a project that has not opted in scans exactly as before.
     """
-    spellings = "|".join(re.escape(t) for t in cfg.type_spellings())
+    names = sorted(set(cfg.type_spellings()) | set(extra_spellings), key=lambda t: (-len(t), t))
+    spellings = "|".join(re.escape(t) for t in names)
     if with_namespace is None:
         with_namespace = cfg.namespaces.configured
     key = rf"(?:(?P<ns>{KEY_PATTERN})-)?" if with_namespace else ""
