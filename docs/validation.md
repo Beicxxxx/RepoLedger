@@ -105,3 +105,14 @@ python -m repo_ledger --help、pyproject.toml 解析及 git diff --check 通过�
 新增 `repo_ledger/naming.py`（全名守卫、字母序号守卫、只减不增的历史文字基线）、`check-naming` 命令与 `--emit-baseline`，并由 `check` 聚合。红先行：新测试文件 `tests/test_naming_guards.py` 先对只有接口、不做检测的桩模块运行，62 failed / 49 passed（通过的 49 条是「不应误报」与配置拒绝用例）；实现后全绿。之后两次规则细化同样先红后绿：`§D.3` 类字母前缀带点的章节指针（1 failed → 绿），步骤号与不带点的行首标签（4 failed → 绿）。全套 RepoLedger 测试 256 passed（原 135 + 新 121；最后一条是「守卫关闭时也能打印基线」，同样先红后绿），Windows、Python 3.14.5。
 
 在字体仓库的 linked worktree 上试运行（项目 `ledger.toml` 在该分支开启两条守卫，规则版本 1）：全名守卫扫描 14 个面向用户的文件、字母序号守卫扫描 410 个 Markdown 文件，共 1,638 处命中；其中 1,496 处在历史文字（95 个文件），记入 1,030 行基线；142 处在活文件（14 个文件：81 处缺全名、61 处字母序号），作为清理工作表，`check` 因此为红，这是预期的红先行证据。两条守卫合计约 6 秒。抽查未发现误报；已知漏报（裸 `2a`、字母名称、跨行全名、顿号字母枚举）写入架构文档。
+
+## 项目代号、类别别名、共用类别目录与对外检查（2026-12-27）
+
+TASK-5 项目代号、类别别名、共用类别目录与对外检查。环境：Linux 云端会话，Python 3.13.18。
+
+- 新增 `tests/test_namespaces.py` 34 个用例：带代号与曾用代号的本地编号、外部代号审计、未知代号报错、`FRX2-TASK-2` 与 `FRX-TASK-22` 不混淆、`lookup`/`search` 接受等价写法、代号格式与总台规则的拒绝与接受用例、别名共用计数器、别名撞名拒绝、research 目录内容、`extends` 继承与覆盖、决定视图按别名识别、对外检查认全部写法（代码块与 LaTeX 注释也扫、`2.3` 类 legacy 不认、PDF 排除、例外记入审计）、`check` 集成、`--stdin`。
+- 全套：改动前 412 passed；改动后 446 passed（新增 34）。
+- 未开启时的回归：在 cjk-font-cross-family-adaptation、cjk-font-variable-components、astro-barrier-bench、mlip-label-conventions、font-repertoire-expansion 五个仓库的浅克隆上，分别用改动前与改动后的代码运行 `check --json`，五份输出逐字节相同（后两个仓库因浅克隆缺历史，两版都以退出码 3 结束）。
+- 开启试验：在 cjk-font-cross-family-adaptation 的临时副本中加 `[namespaces]`（default = "CFA"，external 含 LCB），删去为别的仓库编号设的 `reference_exemptions`，把正文写成 `LCB-TASK-18`：`check` 通过，该编号记入 `foreign_references`。
+
+未验证：Windows 与 macOS；跨仓库快照核对（后续步骤）。

@@ -116,6 +116,7 @@ repo-ledger check --json
 | `repo-ledger check-legacy --json` | 单独运行退役代号守卫；`check` 已自动聚合它 |
 | `repo-ledger check-naming --json` | 单独运行全名守卫与字母序号守卫（含历史文字基线）；`check` 已自动聚合它 |
 | `repo-ledger check-naming --emit-baseline` | 打印当前历史文字违规的基线行（只打印，不写文件；守卫尚未开启时也照样评估，便于先建基线再开守卫） |
+| `repo-ledger check-public [--stdin] --json` | 对外检查：声明为对外的文件（或标准输入）里出现内部编号即报错；见[项目代号与对外检查](docs/namespaces.md) |
 | `repo-ledger tree [ID] [--type TYPE] [--all] [--json]` | 父子树：给 ID 时只列该实体的祖先与子树，`--type` 只列该类型的顶层实体，`--all` 也列非 ACTIVE 的决定；同级按类型声明顺序、计划位置、ID 数字排序 |
 | `repo-ledger index --out docs/ledger-index` | 为每个已声明类型写一页 Markdown 目录，另写总览页；省略 `--out` 时读 `[index] out_dir` |
 | `repo-ledger index --check` | 在内存中重新生成并与磁盘逐字节比较，列出缺失、过期与多余页面；不写任何文件 |
@@ -200,6 +201,8 @@ history_globs = ["docs/archive/**", "CHANGELOG.md"]
 live_globs = []
 ```
 
+项目代号（`[namespaces]`，规范写法 `代号-类别-数字`，如 `FRX-DEC-298`）、类别别名（`aliases`）、共用类别目录（`[ledger] extends = "research"`）与对外检查（`[public_guard]`）都按项目开启，未声明时 `check` 输出与之前逐字节相同，规格见[项目代号与对外检查](docs/namespaces.md)。
+
 自定义类型的完整例子见 [示例配置](examples/basic_project/ledger.toml)；配置字段、空值、转义与诊断语义见[架构与格式](docs/rfc-architecture.md)。
 
 ## Agent 接入
@@ -256,6 +259,8 @@ Agent A 在交接文档中引用 `TASK-1`，Agent B 读取运行上下文后执�
 | 状态迁移基线、完成证据策略、历史删除审计 | 后续工作 |
 | hook install、CI 合并门禁 | 尚未提供 |
 | 多 worktree 或跨克隆铸号 | 不支持；linked worktree 分配明确拒绝 |
+| 项目代号、曾用代号、外部代号审计、类别别名、共用类别目录、对外检查 | 已实现，按项目开启；一个账本一个代号 |
+| 多课题账本、跨仓库快照核对、编号总表、迁移与改名命令 | 未实现（后续步骤） |
 
 `check` 通过仅表示**本次工作树配置范围内的校验通过**。扫描期间并发编辑不提供一致性快照保证。编号回退保护依赖保留主工作区的 `.git` 高水位元数据，不能视为跨克隆原子分配保证。
 

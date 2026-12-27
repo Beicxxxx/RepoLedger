@@ -307,7 +307,14 @@ class EntityRegistry:
         atomic_write(self.path, text)
 
     def lookup(self, entity_id):
-        return next((row for row in self.rows if row.id == entity_id or (entity_id and row.legacy == entity_id)), None)
+        row = next((row for row in self.rows if row.id == entity_id or (entity_id and row.legacy == entity_id)), None)
+        if row is None and entity_id:
+            # Equivalent spellings of a local ID: project-key prefix, former key, or a type alias.
+            from .ids import resolve
+            resolved = resolve(self.config, entity_id)
+            if resolved.kind == "local" and resolved.local_id != entity_id:
+                row = next((r for r in self.rows if r.id == resolved.local_id), None)
+        return row
 
     def ancestors(self, entity_id):
         """Parent chain of an entity, root first; stops at a missing parent or a cycle."""
@@ -359,6 +366,8 @@ class EntityRegistry:
             if fresh.path.resolve() != self.path.resolve():
                 raise LedgerError("ERR_REGISTRY_PATH_CHANGED", "Registry path changed; reload before allocation")
             self.__dict__.update(fresh.__dict__)
+            # An alias spelling (DECISION for DEC) allocates in the declared type's single counter.
+            type_name = self.config.canonical_type(type_name) or type_name
             if type_name not in self.config.types:
                 raise LedgerError("ERR_INVALID_ID_FORMAT", "Unknown entity type")
             issues = check_registry_invariants(self, root)

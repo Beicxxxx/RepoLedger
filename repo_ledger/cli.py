@@ -113,7 +113,8 @@ def run_tree(args, registry, root, cfg):
     if issues:
         issue = issues[0]
         raise LedgerError(issue.code, issue.reason, issue.location, issue.entity)
-    decision = cfg.types.get("DECISION")
+    decision_type = cfg.canonical_type("DECISION")
+    decision = cfg.types.get(decision_type) if decision_type else None
     activation = (not args.all and decision is not None
                   and "ACTIVE" in decision.allowed_statuses)
     rows = registry.main_rows
@@ -123,12 +124,14 @@ def run_tree(args, registry, root, cfg):
             raise LedgerError("ERR_UNREGISTERED_ENTITY", "Entity not found",
                               f"{display_path(root, registry.path)}:1:1", entity=args.entity_id)
         rows = registry.rows
+    if args.type and cfg.canonical_type(args.type):
+        args.type = cfg.canonical_type(args.type)
     if args.type and args.type not in cfg.types:
         raise LedgerError("ERR_INVALID_ID_FORMAT", "Unknown entity type", entity=args.type,
                           category="configuration")
     # A decision that is not ACTIVE is hidden unless asked for, or unless it is the chosen root.
     visible = [row for row in rows if not (
-        activation and row.id.startswith("DECISION-") and row.status != "ACTIVE"
+        activation and row.id.startswith(f"{decision_type}-") and row.status != "ACTIVE"
         and row.id != getattr(start if args.entity_id else None, "id", None))]
     visible_ids = {row.id for row in visible}
     grouped = {}
@@ -165,7 +168,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="repo-ledger")
     commands = parser.add_subparsers(dest="command", required=True)
     for command in ("init", "allocate", "lookup", "search", "update", "check", "check-legacy",
-                    "check-naming", "tree", "index"):
+                    "check-naming", "check-public", "tree", "index"):
         p = commands.add_parser(command)
         p.add_argument("--root", type=Path)
         p.add_argument("--json", action="store_true")
@@ -204,6 +207,9 @@ def main(argv=None):
             p.add_argument("--type", help="show only top-level entities of this type and their descendants")
             p.add_argument("--all", action="store_true",
                            help="also show decisions that are not ACTIVE")
+        if command == "check-public":
+            p.add_argument("--stdin", action="store_true",
+                           help="check text read from standard input (for example an e-mail draft)")
         if command == "check-naming":
             # Prints the ratchet rows for today's historical violations; never writes a file.
             p.add_argument("--emit-baseline", action="store_true")
@@ -307,6 +313,25 @@ def main(argv=None):
                     print(f"[{issue['code']}] {issue['location']} {issue['entity']}: {issue['reason']} "
                           f"(count={issue['count']}); {issue['suggestion']}")
             return 3 if not result["complete"] else int(bool(legacy_issues))
+        elif args.command == "check-public":
+            from .public import scan_public, scan_text
+            if args.stdin:
+                text = sys.stdin.read()
+                audit = {"scope_globs": ["<stdin>"], "scanned": ["<stdin>"], "excluded": [], "suppressed": []}
+                public_issues = scan_text(registry, "<stdin>", text, audit)
+            else:
+                public_issues, audit = scan_public(root, registry)
+            result = {"status": "FAIL" if public_issues else "PASS", "entities_count": len(registry.rows),
+                      "complete": not any(i.category == "incomplete" for i in public_issues),
+                      "scope": {"view": "worktree", "public_guard": audit}, "issues": aggregate(public_issues)}
+            if args.json:
+                output(result)
+            else:
+                print(f"{result['status']}: public guard, {len(audit['scanned'])} files scanned")
+                for issue in result["issues"]:
+                    print(f"[{issue['code']}] {issue['location']} {issue['entity']}: {issue['reason']} "
+                          f"(count={issue['count']}); {issue['suggestion']}")
+            return 3 if not result["complete"] else int(bool(public_issues))
         elif args.command == "check-naming":
             if args.emit_baseline:
                 # Exact UTF-8 bytes with LF line ends, whatever the console code page is.
@@ -353,6 +378,12 @@ def main(argv=None):
             if cfg.naming_configured:
                 # Added only when ledger.toml has a naming table; every existing field is unchanged.
                 audit["naming_guard"] = naming_audit
+            if cfg.public_guard.enabled:
+                # Added only with [public_guard] enabled = true; every existing field is unchanged.
+                from .public import scan_public
+                public_issues, public_audit = scan_public(root, registry)
+                issues += public_issues
+                audit["public_guard"] = public_audit
             result = {"status": "FAIL" if issues else "PASS", "entities_count": len(registry.rows),
                       "complete": not any(i.category == "incomplete" for i in issues),
                       "scope": audit, "issues": aggregate(issues)}
