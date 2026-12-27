@@ -152,7 +152,8 @@ def _link_target(path):
 
 
 def _type(entity_id):
-    return entity_id.rsplit("-", 1)[0]
+    # The type part, also for KEY-TYPE-N in a several-project ledger.
+    return entity_id.rsplit("-", 1)[0].rsplit("-", 1)[-1]
 
 
 def _serial(entity_id):

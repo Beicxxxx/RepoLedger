@@ -9,6 +9,7 @@ from .errors import LedgerError
 from .git import repository_root, safe_file
 from .index import (build_index, compare_index, display_path, resolve_out_dir,
                     verify_configured_index, write_index)
+from .ids import id_type
 from .linter import aggregate, check_registry_invariants, scan, scan_legacy
 from .naming import emit_baseline, scan_naming
 from .registry import EntityRegistry
@@ -131,7 +132,7 @@ def run_tree(args, registry, root, cfg):
                           category="configuration")
     # A decision that is not ACTIVE is hidden unless asked for, or unless it is the chosen root.
     visible = [row for row in rows if not (
-        activation and row.id.startswith(f"{decision_type}-") and row.status != "ACTIVE"
+        activation and id_type(row.id) == decision_type and row.status != "ACTIVE"
         and row.id != getattr(start if args.entity_id else None, "id", None))]
     visible_ids = {row.id for row in visible}
     grouped = {}
@@ -168,7 +169,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="repo-ledger")
     commands = parser.add_subparsers(dest="command", required=True)
     for command in ("init", "allocate", "lookup", "search", "update", "check", "check-legacy",
-                    "check-naming", "check-public", "tree", "index"):
+                    "check-naming", "check-public", "migrate-namespace", "tree", "index"):
         p = commands.add_parser(command)
         p.add_argument("--root", type=Path)
         p.add_argument("--json", action="store_true")
@@ -177,6 +178,8 @@ def main(argv=None):
             p.add_argument("name")
             for flag in ("anchor", "status", "parent", "supersedes", "note", "legacy", "order"):
                 p.add_argument("--" + flag, default=None if flag == "status" else "")
+            p.add_argument("--namespace", default=None,
+                           help="project key; required in a ledger with several project keys")
         if command == "lookup":
             p.add_argument("entity_id")
             p.add_argument("--ref", action="store_true",
@@ -207,6 +210,9 @@ def main(argv=None):
             p.add_argument("--type", help="show only top-level entities of this type and their descendants")
             p.add_argument("--all", action="store_true",
                            help="also show decisions that are not ACTIVE")
+        if command == "migrate-namespace":
+            p.add_argument("--map", action="append", default=[], dest="maps",
+                           help="TYPE-A..B=KEY, TYPE-N=KEY or TYPE=KEY; repeat for each range")
         if command == "check-public":
             p.add_argument("--stdin", action="store_true",
                            help="check text read from standard input (for example an e-mail draft)")
@@ -247,7 +253,8 @@ def main(argv=None):
         registry = EntityRegistry.load_configured(root, cfg)
         if args.command == "allocate":
             row = registry.allocate(args.type, args.name, args.status, args.parent, args.anchor,
-                                    args.supersedes, args.note, args.legacy, args.order or None)
+                                    args.supersedes, args.note, args.legacy, args.order or None,
+                                    namespace=args.namespace)
             output(row.to_dict())
         elif args.command == "search":
             result = search_entities(registry, args.query, args.limit)
@@ -313,6 +320,24 @@ def main(argv=None):
                     print(f"[{issue['code']}] {issue['location']} {issue['entity']}: {issue['reason']} "
                           f"(count={issue['count']}); {issue['suggestion']}")
             return 3 if not result["complete"] else int(bool(legacy_issues))
+        elif args.command == "migrate-namespace":
+            from .migrate import preview
+            result = preview(root, registry, args.maps)
+            if args.json:
+                output(result)
+            else:
+                print(f"{result['status']}: preview only, nothing written")
+                for row in result["rows"]:
+                    print(f"  {row['old']} -> {row['new']}  {row['name']}")
+                for item in result["conflicts"]:
+                    print(f"  CONFLICT {item['id']}: {item['reason']}")
+                if result["unmapped"]:
+                    print("  UNMAPPED " + ", ".join(result["unmapped"]))
+                for scope, next_id in result["next_ids"].items():
+                    print(f"  next {scope}: {next_id}")
+                print(f"  {result['references_total']} mentions of old IDs in scanned files "
+                      f"({result['references_in_legacy_guard']} inside the legacy guard scope)")
+            return int(result["status"] != "READY")
         elif args.command == "check-public":
             from .public import scan_public, scan_text
             if args.stdin:

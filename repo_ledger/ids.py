@@ -17,7 +17,8 @@ KEY_PATTERN = r"[A-Z0-9]{1,5}"
 @dataclass(frozen=True)
 class Resolved:
     """kind: local (entity of this ledger), foreign (declared external key),
-    unknown_namespace, or invalid (not an ID spelling of this configuration)."""
+    unknown_namespace, bare (a short TYPE-N in a several-project ledger, where it names no
+    entity unless it is a registered legacy alias), or invalid (not an ID spelling here)."""
     kind: str
     local_id: str = ""
     namespace: str = ""
@@ -45,9 +46,14 @@ def classify(cfg, namespace, spelling, number):
     if namespace and not NAMESPACE_KEY_RE.fullmatch(namespace):
         return Resolved("invalid")
     ns = cfg.namespaces
-    local_id = f"{type_name}-{number}"
-    if not namespace or namespace in ns.local_keys():
-        return Resolved("local", local_id, namespace or ns.default, type_name, number)
+    if ns.qualified:
+        if not namespace:
+            return Resolved("bare", f"{type_name}-{number}", "", type_name, number)
+        key = ns.current_key(namespace)
+        if key:
+            return Resolved("local", f"{key}-{type_name}-{number}", key, type_name, number)
+    elif not namespace or namespace in ns.local_keys():
+        return Resolved("local", f"{type_name}-{number}", namespace or ns.default, type_name, number)
     if namespace in ns.external:
         return Resolved("foreign", "", namespace, type_name, number)
     return Resolved("unknown_namespace", "", namespace, type_name, number)
@@ -69,6 +75,19 @@ def resolve(cfg, token):
 
 def canonical_id(cfg, local_id):
     """Full canonical spelling of a local ID: ``KEY-TYPE-N`` when a project key is declared."""
-    if cfg.namespaces.configured:
+    if cfg.namespaces.configured and not cfg.namespaces.qualified:
         return f"{cfg.namespaces.default}-{local_id}"
     return local_id
+
+
+def id_type(entity_id_or_scope):
+    """Type part of ``KEY-TYPE-N``, ``TYPE-N``, ``KEY-TYPE`` or ``TYPE``."""
+    parts = entity_id_or_scope.split("-")
+    if parts[-1].isdigit():
+        parts = parts[:-1]
+    return parts[-1]
+
+
+def id_scope(entity_id):
+    """Counter scope of an ID: ``KEY-TYPE`` in a several-project ledger, else ``TYPE``."""
+    return entity_id.rsplit("-", 1)[0]

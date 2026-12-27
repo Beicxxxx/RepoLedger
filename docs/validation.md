@@ -116,3 +116,12 @@ TASK-5 项目代号、类别别名、共用类别目录与对外检查。环境�
 - 开启试验：在 cjk-font-cross-family-adaptation 的临时副本中加 `[namespaces]`（default = "CFA"，external 含 LCB），删去为别的仓库编号设的 `reference_exemptions`，把正文写成 `LCB-TASK-18`：`check` 通过，该编号记入 `foreign_references`。
 
 未验证：Windows 与 macOS；跨仓库快照核对（后续步骤）。
+
+## 多课题账本与迁移预览（2026-12-27）
+
+TASK-6 多课题账本与迁移预览。环境：Linux 云端会话，Python 3.13.18。
+
+- 新增 `tests/test_multi_namespace.py` 18 个用例：多课题账本的检查（本代号、曾用代号、外部代号、旧写法交给退役代号守卫、不带代号报 `ERR_AMBIGUOUS_BARE_ID`、未知代号）、每个代号各自计数、缺 `--namespace` 与用曾用代号分配被拒、`lookup` 解码旧写法与曾用代号、`tree` 与目录页、登记表的代号规则、课题分仓后接着编号、迁移预览的输出与「不写文件」、未分配行与冲突、错误的 `--map`、已是多课题账本时拒绝预览。
+- 全套：改动前 446 passed；改动后 464 passed（新增 18）。
+- 未开启时的回归：五个项目仓库的 `check --json` 输出与第 1 步之前的主分支逐字节相同。
+- 试运行：在 cjk-font-cross-family-adaptation 的临时副本上运行迁移预览（全部类别映射到 CFA），结果为 BLOCKED，原因是三条 CLAIM 的 legacy 列已有别名；正文里有 44 处旧写法，其中 40 处在退役代号守卫范围内。工作树无任何改动。这也说明单课题仓库应写 `default`，不必迁移。
