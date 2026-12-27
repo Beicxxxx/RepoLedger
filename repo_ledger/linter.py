@@ -29,7 +29,7 @@ def check_registry_invariants(registry, root):
     issues = []
     emit = _emitter(registry, issues)
     for row in registry.rows:
-        cfg = registry.config.types[row.id.rsplit("-", 1)[0]]
+        cfg = registry.config.types[row.id.rsplit("-", 1)[0].rsplit("-", 1)[-1]]
         anchor = row.anchor
         if not anchor and cfg.require_anchor:
             emit("ERR_MISSING_ANCHOR", row, "A tracked evidence file is required")
@@ -108,9 +108,11 @@ def scan(root, registry, generated=frozenset()):
     if namespaced:
         # Added only with [namespaces]; every existing field is unchanged otherwise.
         audit["namespaces"] = {"default": cfg.namespaces.default,
-                               "former": list(cfg.namespaces.keys[cfg.namespaces.default].former),
+                               "keys": list(cfg.namespaces.keys),
+                               "former": [f for spec in cfg.namespaces.keys.values() for f in spec.former],
                                "external": list(cfg.namespaces.external),
                                "foreign_references": [], "foreign_count": 0}
+    legacy_aliases = {r.legacy for r in registry.rows if r.legacy}
     exemptions = [(path, set(tokens)) for path, tokens in cfg.reference_exemptions.items()
                   if cfg.reference_exemptions]
     for rel in sorted(tracked | new):
@@ -157,6 +159,15 @@ def scan(root, registry, generated=frozenset()):
                 if len(ns_audit["foreign_references"]) < 50:
                     ns_audit["foreign_references"].append(
                         {"file": rel, "line": number, "column": column, "token": token})
+                continue
+            if resolved is not None and resolved.kind == "bare":
+                if token in legacy_aliases:
+                    # A pre-migration spelling: lookup decodes it and the legacy guard reports it.
+                    continue
+                issues.append(Issue("ERR_AMBIGUOUS_BARE_ID", f"{rel}:{number}:{column}", token,
+                                    "A short TYPE-N names no entity in a ledger with several project keys",
+                                    "Write the project key, for example "
+                                    f"{next(iter(cfg.namespaces.keys))}-{token}, after checking with lookup."))
                 continue
             if resolved is not None and resolved.kind == "unknown_namespace":
                 issues.append(Issue("ERR_UNKNOWN_NAMESPACE", f"{rel}:{number}:{column}", token,

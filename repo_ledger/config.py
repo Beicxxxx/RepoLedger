@@ -115,13 +115,23 @@ class NamespaceConfig:
 
     @property
     def configured(self):
-        return bool(self.default)
+        return bool(self.keys)
+
+    @property
+    def qualified(self):
+        """Several-project ledger: every registry ID carries its project key (KEY-TYPE-N)."""
+        return bool(self.keys) and not self.default
 
     def local_keys(self):
-        """The default key and every former spelling of it."""
-        if not self.default:
-            return set()
-        return {self.default, *self.keys[self.default].former}
+        """Every key of this ledger and every former spelling of one."""
+        return {name for spec in self.keys.values() for name in (spec.key, *spec.former)}
+
+    def current_key(self, spelling):
+        """The current key for a key or a former key of this ledger, else None."""
+        for spec in self.keys.values():
+            if spelling == spec.key or spelling in spec.former:
+                return spec.key
+        return None
 
 
 @dataclass
@@ -406,9 +416,11 @@ def _load_namespaces(cfg, data, fail):
             used.add(value)
         ns.keys[key] = NamespaceKey(key, name, role, list(former))
     default = section.get("default", "")
-    if len(ns.keys) != 1 or default not in ns.keys:
-        fail("namespaces.default must name the single key in namespaces.keys "
-             "(several projects in one ledger are not supported yet)")
+    if default and (len(ns.keys) != 1 or default not in ns.keys):
+        fail("namespaces.default must name the single key in namespaces.keys; a ledger with several "
+             "project keys has no default and stores every ID as KEY-TYPE-N")
+    if not isinstance(default, str):
+        fail("namespaces.default must be a string")
     ns.default = default
     external = section.get("external", [])
     if (not isinstance(external, list) or not all(key_ok(k) for k in external)
