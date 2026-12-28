@@ -146,3 +146,112 @@ def preview(root, registry, specs):
             "rows": rows, "relations": relations, "unmapped": unmapped, "conflicts": conflicts,
             "next_ids": next_ids, "references": references, "references_total": total,
             "references_in_legacy_guard": legacy_hits, "config": config_text}
+
+
+def _state_path(root):
+    return root / ".git" / "repo-ledger-serials.json"
+
+
+def _read_state(root):
+    import json
+    path = _state_path(root)
+    if not path.exists():
+        return {}
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, UnicodeError) as exc:
+        raise LedgerError("ERR_ALLOCATION_STATE", str(exc), f"{path}:1:1")
+    if not isinstance(state, dict):
+        raise LedgerError("ERR_ALLOCATION_STATE", "Invalid allocation high-water marks", f"{path}:1:1")
+    return state
+
+
+def _write_state(root, state):
+    import json
+    from .registry import atomic_write
+    atomic_write(_state_path(root), json.dumps(state, indent=2) + "\n")
+
+
+def _namespaces_block(keys, names):
+    lines = ["", "[namespaces]"]
+    for key in keys:
+        lines += ["", f"[namespaces.keys.{key}]", f'name = "{names.get(key, "")}"']
+    return "\n".join(lines) + "\n"
+
+
+def apply(root, registry, specs, names=None, rewrite_globs=()):
+    """Carry out a READY preview: registry rows, ledger.toml, high-water marks, chosen prose files.
+
+    Runs under the allocation lock in the main worktree. Nothing is written unless the
+    preview is READY, the ledger has no archive registries and no [namespaces] table yet.
+    """
+    import tomllib
+    from .config import LedgerConfig
+    from .registry import EntityRegistry, FileLock, atomic_write
+    names = names or {}
+    root = registry._main_worktree_root()
+    with FileLock(root / ".git" / "repo-ledger-allocate.lock"):
+        config_path = root / "ledger.toml"
+        fresh = EntityRegistry.load_configured(root, LedgerConfig.load(config_path))
+        cfg = fresh.config
+        result = preview(root, fresh, specs)
+        if result["status"] != "READY":
+            raise LedgerError("ERR_MIGRATE_BLOCKED", "The preview is BLOCKED; resolve its conflicts and "
+                              "unmapped rows first", category="violation")
+        if cfg.archive_registry_paths:
+            raise LedgerError("ERR_MIGRATE_BLOCKED", "Ledgers with archive registries are not migrated "
+                              "automatically yet", category="configuration")
+        config_text = config_path.read_text(encoding="utf-8")
+        if "namespaces" in tomllib.loads(config_text):
+            raise LedgerError("ERR_MIGRATE_BLOCKED", "ledger.toml already has [namespaces]; remove it or "
+                              "migrate by hand", category="configuration")
+        keys = sorted({key for _, _, _, key in parse_maps(cfg, specs)})
+        unknown = set(names) - set(keys)
+        if unknown:
+            raise LedgerError("ERR_MIGRATE_MAP", "--name for a key that no --map uses: "
+                              + ", ".join(sorted(unknown)), category="configuration")
+        if any('"' in value or "\\" in value or "\n" in value for value in names.values()):
+            raise LedgerError("ERR_MIGRATE_MAP", "Project names may not contain quotes, backslashes or "
+                              "line breaks", category="configuration")
+        renames = {row["old"]: row["new"] for row in result["rows"]}
+        new_config_text = config_text.rstrip("\n") + "\n" + _namespaces_block(keys, names)
+        # Validate the result in memory before any write.
+        for row in fresh.main_rows:
+            row.parent = renames.get(row.parent, row.parent)
+            if row.supersedes:
+                row.supersedes = ",".join(renames.get(t.strip(), t.strip()) for t in row.supersedes.split(","))
+            if row.id in renames:
+                row.legacy = row.id
+                row.id = renames[row.id]
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = Path(tmp) / "ledger.toml"
+            probe.write_text(new_config_text, encoding="utf-8")
+            new_cfg = LedgerConfig.load(probe)
+        fresh.config = new_cfg
+        rewritten = []
+        for rel in _scan_files(root, cfg):
+            if not any(fnmatch.fnmatchcase(rel, g) for g in rewrite_globs):
+                continue
+            path = safe_file(root, rel)
+            text = path.read_text(encoding="utf-8")
+            pattern = re.compile(r"(?<![A-Za-z0-9_-])(" + "|".join(re.escape(o) for o in renames) + r")(?![A-Za-z0-9_-])")
+            new_text, count = pattern.subn(lambda m: renames[m[1]], text)
+            if count:
+                rewritten.append((path, new_text, rel, count))
+        state = _read_state(root)
+        for new_id in renames.values():
+            scope, number = new_id.rsplit("-", 1)
+            state[scope] = max(state.get(scope, 0), int(number))
+        # Durable writes: high-water first (as allocate does), then registry, config, prose.
+        _write_state(root, state)
+        fresh.rows = fresh.main_rows
+        fresh.save()
+        atomic_write(config_path, new_config_text)
+        for path, new_text, _, _ in rewritten:
+            atomic_write(path, new_text)
+        EntityRegistry.load_configured(root, LedgerConfig.load(config_path))
+    result["writes"] = "registry, ledger.toml, high-water marks" + (", prose files" if rewritten else "")
+    result["rewritten"] = [{"file": rel, "replacements": count} for _, _, rel, count in rewritten]
+    result["status"] = "APPLIED"
+    return result

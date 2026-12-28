@@ -68,8 +68,51 @@ repo-ledger migrate-namespace --map TASK-11..16=ECP --map TASK-17..20=LCB --map 
   - `next_ids`：迁移后每个「代号-类别」的下一个编号。
   - `references`：扫描范围内提到旧编号的位置（最多 200 条，另有总数），并标出是否落在退役代号守卫的范围里。迁移后这些位置的旧写法会被守卫报告，要改写正文或缩小守卫范围。
   - `config`：要加进 `ledger.toml` 的 `[namespaces]` 表草稿。
-- `status` 为 `READY`（退出码 0）或 `BLOCKED`（退出码 1）。正式执行在后续步骤提供。
+- `status` 为 `READY`（退出码 0）或 `BLOCKED`（退出码 1）。
 - 只有一个课题的仓库不需要迁移：写 `default` 即可，登记表一个字不用改。
+
+## 迁移正式执行 `repo-ledger migrate-namespace --apply`
+
+预览为 `READY` 后，加 `--apply` 正式执行。`BLOCKED` 时什么都不写。
+
+```sh
+repo-ledger migrate-namespace --map TASK-11..16=ECP --map TASK-17..20=LCB --map DECISION-11=LCB \
+  --name ECP="EC 预测" --name LCB="LC 基准" --rewrite "docs/**/*.md" --apply --json
+```
+
+- 只能在主工作树里执行，持分配锁；已有 `[namespaces]`、或账本带归档表时拒绝。
+- 登记表：每行改成 `代号-类别-号`，数字不变，legacy 列填旧编号；parent 与 supersedes 一并改写。
+- `ledger.toml`：追加 `[namespaces]` 表（不写 `default`），每个代号一个子表；`--name 代号=名称` 写入名称（可重复）。新配置先在临时文件里校验，通过后才落盘。
+- 分配高水位：每个「代号-类别」从本代号已有的最大号接着编（例如 ECP 用过 11–16，下一个是 ECP-TASK-17）。
+- 正文：默认不改。只有路径匹配 `--rewrite GLOB`（可重复）的扫描文件里的旧编号会改成新编号；其余文件里的旧写法照旧由退役代号守卫报告。冻结的记录（例如提交时的审计稿）不要放进 `--rewrite`。
+- 写入顺序：高水位 → 登记表 → `ledger.toml` → 正文。输出 `status` 为 `APPLIED`，并列出改写了哪些文件。
+- 执行后运行 `repo-ledger check`，再把这些改动放进同一个提交。
+
+## 改代号 `repo-ledger namespace rename OLD NEW`
+
+课题名称或范围变了，可以改代号。旧代号永远保留为曾用代号，不会再分给别的项目。
+
+```sh
+repo-ledger namespace rename EXPC ECPX --json          # 预览，不写文件
+repo-ledger namespace rename EXPC ECPX --apply --json  # 执行
+```
+
+- 新代号必须合规（1–5 位大写字母或数字，至少一个字母），不能是保留词、本账本已有代号或曾用代号、外部代号或快照里的代号。
+- 单课题账本（有 `default`）：只改 `ledger.toml`——子表名、`default` 换成新代号，旧代号加进 `former`。登记表一个字不改，因为里面存的是不带代号的 `TYPE-N`。
+- 多课题账本：另把该代号下每行的编号、parent、supersedes 改成新代号，高水位一并改名，号码接着编。
+- 改完后旧写法仍能 `lookup`、仍通过 `check`；正文里的旧写法不强制改。
+- 用了这个项目快照的别的仓库：请对方重新 `export`，本仓库再 `external sync`。命令输出的 `follow_up` 会写明这一点。
+
+## 可疑写法报告 `repo-ledger suspects`
+
+列出扫描范围里像编号、却不合规范的写法，供人判断哪些是临时代号。只报告，永远退出码 0，不影响 `check`。
+
+- `case_or_separator`：大小写或分隔符不对，例如 `task16`、`Task-16`、`TASK16`、`task_16`（`TASK-16` 与代码里的 `TASK_16` 是合规写法，不报）。
+- `letter_suffix`：数字后带小写字母，例如 `G0b`。
+- `date_like`：类别加年份，例如 `DECISION-2026`。
+- 已列入 `legacy_guard.forbidden_tokens` 或登记为 legacy 别名的写法不再报。
+- 输出：`tokens`（每种写法的次数、出现在几个文件、次数最多的 3 个文件）、`hits`（前 200 处位置）、`hits_total`。
+- 确认是临时代号后，把它加进 `legacy_guard.forbidden_tokens` 或登记为 legacy 别名，此后 `check` 会拦住它。很多命中来自目录名或数据文件（例如 `results/task28/`），这类不必处理。
 
 ## 跨仓库核对与编号总表
 

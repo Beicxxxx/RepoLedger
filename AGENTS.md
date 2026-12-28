@@ -15,7 +15,7 @@ Canonical instructions for all coding harnesses. Keep this file <= 65 lines.
 3. Inspect `.ledger/ENTITY_REGISTRY.md` and the relevant tests. No remote issue tracker is assumed.
 
 ## Invariants
-- TYPE-N: uppercase type, no zero padding, per-type monotonic, append-only. With [namespaces] the canonical form is KEY-TYPE-N (docs/namespaces.md); a key is 1-5 A-Z/0-9 with a letter, a one-character key is a domain hub, former keys stay resolvable and are never reassigned. A ledger without a default key stores KEY-TYPE-N and counts per key and type; migrate-namespace only previews.
+- TYPE-N: uppercase type, no zero padding, per-type monotonic, append-only. With [namespaces] the canonical form is KEY-TYPE-N (docs/namespaces.md); a key is 1-5 A-Z/0-9 with a letter, a one-character key is a domain hub, former keys stay resolvable and are never reassigned. A ledger without a default key stores KEY-TYPE-N and counts per key and type; migrate-namespace previews unless --apply, which writes only a READY preview and rewrites prose only in --rewrite globs; namespace rename keeps the old key as former; suspects only reports.
 - legacy is an immutable historical alias: non-empty values are unique; decode old references to the current ID.
 - Gaps are allowed by default; never recycle or renumber issued entities.
 - Drafts, task briefs and reviews do not mint IDs; allocate only when the landing change can carry the row and ID together.

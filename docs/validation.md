@@ -134,3 +134,12 @@ TASK-7 导出、跨仓库快照核对与编号总表。环境：Linux 云端会�
 - 全套：改动前 464 passed；改动后 475 passed（新增 11）。
 - 未开启时的回归：五个项目仓库的 `check --json` 输出与第 1 步之前的主分支逐字节相同。
 - 试运行（均在临时改动或副本上，已复原）：在 font-repertoire-expansion 的克隆上临时加 `[namespaces]` 与 `[export]`，导出 762 个编号（含归档表）、11 个类别；把这份导出作为 cjk-font-cross-family-adaptation 副本的快照，`FRX-TASK-33`、`FRX-DECISION-65` 核对通过，`FRX-TASK-9999` 报未登记；`lookup FRX-TASK-33` 返回「预训练 ×2」；总表列出 CFA 15 个、FRX 762 个编号。
+
+## 迁移正式执行、改代号与可疑写法报告（2026-12-28）
+
+TASK-8 迁移正式执行、改代号与可疑写法报告。环境：Linux 云端会话，Python 3.13.18。
+
+- 新增 `tests/test_step4.py` 11 个用例：迁移正式执行全过程（新编号、legacy 填旧编号、追加的 `[namespaces]`、只改写 `--rewrite` 指定的文件、旧写法可 `lookup`、ECP 接着分到 ECP-TASK-17、LCB 接着分到 LCB-TASK-21、未改写的冻结稿由退役代号守卫报告）、BLOCKED 时拒绝且不写任何文件、已有 `[namespaces]` 时拒绝、单课题账本改代号（预览不写文件；执行后子表名、`default`、`former` 正确，登记表逐字节不变，新旧写法都能查到）、多课题账本改代号（编号改写、曾用代号累加、接着分到 ECPX-TASK-18）、不合规新代号被拒、可疑写法报告。
+- 全套：改动前 475 passed；改动后 486 passed（新增 11）。
+- 未开启时的回归：五个项目仓库的 `check --json` 输出与第 1 步之前的主分支逐字节相同。
+- 试运行（只读）：在五个项目仓库的浅克隆上运行 `suspects`。cjk-font-cross-family-adaptation 1 处（`G0b`），cjk-font-variable-components 与 astro-barrier-bench 0 处，mlip-label-conventions 6386 处（主要是 `task28`、`task12`、`task10`，多数来自 `results/task28/` 这类目录名和数据文件），font-repertoire-expansion 21827 处（`gate15`、`gate27` 各 6693 处，其中 6668 处在同一个数据文件里）。报告只列出，不判断哪些是临时代号。

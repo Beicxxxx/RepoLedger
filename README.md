@@ -118,6 +118,9 @@ repo-ledger check --json
 | `repo-ledger check-naming --emit-baseline` | 打印当前历史文字违规的基线行（只打印，不写文件；守卫尚未开启时也照样评估，便于先建基线再开守卫） |
 | `repo-ledger check-public [--stdin] --json` | 对外检查：声明为对外的文件（或标准输入）里出现内部编号即报错；见[项目代号与对外检查](docs/namespaces.md) |
 | `repo-ledger migrate-namespace --map TASK-11..16=ECP --json` | 迁移预览：把共用账本改成多课题账本前，列出新编号、关系改写、未分配行、冲突、下一个编号和正文里的旧写法；只读 |
+| `repo-ledger migrate-namespace --map ... --apply [--name KEY=名称] [--rewrite GLOB]` | 迁移正式执行：预览为 READY 时改登记表、追加 `[namespaces]`、设好每个代号的下一个编号；只改写 `--rewrite` 指定文件里的旧编号 |
+| `repo-ledger namespace rename OLD NEW [--apply]` | 改代号：旧代号保留为曾用代号；多课题账本另改登记表里的编号；不加 `--apply` 只预览 |
+| `repo-ledger suspects [--json]` | 可疑写法报告：列出 `task16`、`Task-16`、`G0b` 这类像编号却不合规范的写法；只报告，永远不失败 |
 | `repo-ledger export [--check]` | 把本账本的编号导出为确定的 JSON，供别的项目做快照 |
 | `repo-ledger external sync\|status` | 把别的项目的导出复制成本仓库的快照；或查看快照是否过期 |
 | `repo-ledger total --out FILE [--check]` | 生成各项目编号总表（本账本加全部快照） |
