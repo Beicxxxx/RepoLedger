@@ -170,6 +170,7 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     for command in ("init", "allocate", "lookup", "search", "update", "check", "check-legacy",
                     "check-naming", "check-public", "migrate-namespace", "export", "external", "total",
+                    "namespace", "suspects",
                     "tree", "index"):
         p = commands.add_parser(command)
         p.add_argument("--root", type=Path)
@@ -221,6 +222,17 @@ def main(argv=None):
         if command == "migrate-namespace":
             p.add_argument("--map", action="append", default=[], dest="maps",
                            help="TYPE-A..B=KEY, TYPE-N=KEY or TYPE=KEY; repeat for each range")
+            p.add_argument("--apply", action="store_true",
+                           help="carry out a READY preview: registry, ledger.toml and high-water marks")
+            p.add_argument("--name", action="append", default=[], dest="names",
+                           help="KEY=project name, written into ledger.toml with --apply")
+            p.add_argument("--rewrite", action="append", default=[], dest="rewrite",
+                           help="with --apply, also rewrite old IDs in scanned files matching this glob")
+        if command == "namespace":
+            p.add_argument("action", choices=["rename"])
+            p.add_argument("old")
+            p.add_argument("new")
+            p.add_argument("--apply", action="store_true", help="write the rename; without it, preview")
         if command == "check-public":
             p.add_argument("--stdin", action="store_true",
                            help="check text read from standard input (for example an e-mail draft)")
@@ -392,6 +404,39 @@ def main(argv=None):
                 target.write_text(text, encoding="utf-8", newline="\n")
             output({"path": rel, "state": "unchanged" if current == text else "written",
                     "projects": 1 + len(snapshots)})
+        elif args.command == "suspects":
+            from .suspects import scan_suspects
+            result = scan_suspects(root, registry)
+            if args.json:
+                output(result)
+            else:
+                print(f"REPORT (never fails): {result['hits_total']} candidate spellings in "
+                      f"{len(result['scanned'])} files")
+                for item in result["tokens"]:
+                    top = item["top_files"][0]
+                    print(f"  {item['token']}  {item['kind']}  x{item['count']} in {item['files']} files"
+                          f" (most in {top['file']}: {top['count']})")
+            return 0
+        elif args.command == "namespace":
+            from . import rename
+            if args.apply:
+                result = rename.apply(root, registry, args.old, args.new)
+            else:
+                result = rename.plan(root, registry, args.old, args.new)
+            result = {k: v for k, v in result.items() if k != "config"} | {
+                "writes": "ledger.toml, high-water marks" + (", registry" if result["renames"] else "")
+                if args.apply else "none (preview only)"}
+            output(result)
+        elif args.command == "migrate-namespace" and args.apply:
+            from .migrate import apply as migrate_apply
+            names = {}
+            for item in args.names:
+                key, sep, name = item.partition("=")
+                if not sep:
+                    raise LedgerError("ERR_MIGRATE_MAP", f"--name {item!r} must be KEY=name",
+                                      category="configuration")
+                names[key] = name
+            output(migrate_apply(root, registry, args.maps, names, args.rewrite))
         elif args.command == "migrate-namespace":
             from .migrate import preview
             result = preview(root, registry, args.maps)
