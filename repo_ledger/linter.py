@@ -87,6 +87,7 @@ def relation_issues(registry):
     return issues
 
 _LEFT_JOINED = re.compile(r"[\w-]")
+DATA_FILE_REASON = "export or external snapshot parsed separately"
 
 
 def scan(root, registry, generated=frozenset()):
@@ -101,8 +102,19 @@ def scan(root, registry, generated=frozenset()):
     issues = []
     # The left boundary is tested in Python: a leading look-behind stops the regex engine from
     # skipping ahead on the first letters, which made this scan several times slower.
-    pattern = reference_pattern(cfg)
+    snapshots, snapshot_owner = [], {}
+    if cfg.externals:
+        from .external import key_reuse_issues, load_snapshots
+        snapshots, snapshot_issues = load_snapshots(root, cfg)
+        issues += snapshot_issues + key_reuse_issues(cfg, snapshots)
+        for snap in snapshots:
+            for spelling in snap.keys:
+                snapshot_owner.setdefault(spelling, snap)
+        audit["external"] = [{"snapshot": snap.path, "keys": sorted(snap.names),
+                              "entities": len(snap.entities), "sha256": snap.digest} for snap in snapshots]
+    pattern = reference_pattern(cfg, extra_spellings={a for snap in snapshots for a in snap.aliases})
     known = {r.id for r in registry.rows}
+    data_files = set(cfg.data_files())
     namespaced = cfg.namespaces.configured
     aliased = bool(cfg.type_aliases())
     if namespaced:
@@ -121,6 +133,8 @@ def scan(root, registry, generated=frozenset()):
             reason = "authoritative registry parsed separately"
         elif rel in generated:
             reason = GENERATED_PAGE_REASON
+        elif rel in data_files:
+            reason = DATA_FILE_REASON
         elif any(fnmatch.fnmatchcase(rel, p) for p in cfg.ignore_globs):
             reason = "configured ignore"
         elif Path(rel).suffix not in set(cfg.code_extensions) | {".md"}:
@@ -143,9 +157,32 @@ def scan(root, registry, generated=frozenset()):
             if token in known or (match.start() and _LEFT_JOINED.match(content, match.start() - 1)):
                 continue
             resolved = None
+            owner = snapshot_owner.get(match["ns"]) if namespaced and match["ns"] else None
+            if owner is not None:
+                if starts is None:
+                    starts = list(itertools.accumulate(
+                        (len(part) for part in content.splitlines(keepends=True)), initial=0))
+                number = bisect.bisect_right(starts, match.start())
+                column = match.start() - starts[number - 1] + 1
+                if owner.find(match["ns"], match["type"], match["num"]) is not None:
+                    ns_audit = audit["namespaces"]
+                    ns_audit["foreign_count"] += 1
+                    if len(ns_audit["foreign_references"]) < 50:
+                        ns_audit["foreign_references"].append(
+                            {"file": rel, "line": number, "column": column, "token": token,
+                             "verified": owner.path})
+                else:
+                    issues.append(Issue("ERR_UNREGISTERED_ENTITY", f"{rel}:{number}:{column}", token,
+                                        f"Not in the snapshot {owner.path} of project {owner.keys[match['ns']]}",
+                                        "Check the ID with lookup; if the other project added it recently, "
+                                        "run repo-ledger external sync."))
+                continue
             if namespaced or aliased:
                 resolved = classify(cfg, match["ns"] if namespaced else "", match["type"], match["num"])
                 if resolved.kind == "local" and resolved.local_id in known:
+                    continue
+                if resolved.kind == "invalid":
+                    # A type spelling only another project's snapshot declares, without its key.
                     continue
             if starts is None:
                 starts = list(itertools.accumulate(
@@ -277,6 +314,8 @@ def scan_legacy(root, registry, generated=frozenset()):
             reason = "authoritative registry parsed separately"
         elif rel in generated:
             reason = GENERATED_PAGE_REASON
+        elif rel in cfg.data_files():
+            reason = DATA_FILE_REASON
         elif any(fnmatch.fnmatchcase(rel, pattern) for pattern in cfg.ignore_globs):
             reason = "configured ledger ignore"
         elif _matches_any(rel, guard.exclude_globs):
@@ -332,10 +371,11 @@ def lint_all(root, registry):
     if registry.config.index.check:
         from .index import verify_configured_index
         index_issues, _, generated = verify_configured_index(root, registry.config)
-    public_issues = []
+    from .external import check_export
+    public_issues = check_export(root, registry)[0]
     if registry.config.public_guard.enabled:
         from .public import scan_public
-        public_issues = scan_public(root, registry)[0]
+        public_issues += scan_public(root, registry)[0]
     return (check_registry_invariants(registry, root) + scan(root, registry, generated)[0]
             + scan_legacy(root, registry, generated)[0] + index_issues + scan_naming(root, registry)[0]
             + public_issues)

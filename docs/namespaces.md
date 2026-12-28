@@ -1,6 +1,6 @@
 # 项目代号、类别别名、共用类别目录与对外检查
 
-本文是这些能力的规格。第 1 步：项目代号、类别别名、共用类别目录、对外检查。第 2 步：一个账本放多个课题、迁移预览。跨仓库快照、编号总表、迁移的正式执行与代号改名命令属于后续步骤，本版本不提供。
+本文是这些能力的规格。第 1 步：项目代号、类别别名、共用类别目录、对外检查。第 2 步：一个账本放多个课题、迁移预览。第 3 步：导出、跨仓库快照核对、编号总表。迁移的正式执行与代号改名命令属于后续步骤，本版本不提供。
 
 ## 编号写法
 
@@ -70,6 +70,42 @@ repo-ledger migrate-namespace --map TASK-11..16=ECP --map TASK-17..20=LCB --map 
   - `config`：要加进 `ledger.toml` 的 `[namespaces]` 表草稿。
 - `status` 为 `READY`（退出码 0）或 `BLOCKED`（退出码 1）。正式执行在后续步骤提供。
 - 只有一个课题的仓库不需要迁移：写 `default` 即可，登记表一个字不用改。
+
+## 跨仓库核对与编号总表
+
+每个项目把自己的编号导出成一份 JSON；别的项目把这份文件复制进自己的仓库并提交（快照）。`check` 只读快照，不读别的仓库，不联网，结果可复现。做法同 sphinx-needs 的 `needimport`：导入别的项目的编号清单，按项目代号放进各自的命名空间。
+
+### 导出 `repo-ledger export`
+
+```toml
+[export]
+path = ".ledger/export.json"
+check = true          # check 时核对导出文件与登记表一致
+```
+
+- 需要 `[namespaces]`。文件内容：schema（`repo-ledger-export/1`）、代号（含名称、角色、曾用代号）、类别（含别名、状态、说明）、每个编号的全写 `代号-类别-数字`、全名、状态、parent、supersedes、legacy。
+- 输出确定：同一份登记表总是得到相同字节（UTF-8、LF、结尾一个换行）。`export --check` 只比较不写入；`[export] check = true` 时 `check` 发现不一致报 `ERR_EXPORT_STALE`。
+
+### 快照 `[[external]]`
+
+```toml
+[[external]]
+snapshot = ".ledger/external/FRX.json"     # 提交进本仓库的副本
+source = "../font-repertoire-expansion"      # 只供同步命令使用：别的仓库目录或它的 export 文件
+```
+
+- `repo-ledger external sync`：校验后把 source 的导出复制到 snapshot。`repo-ledger external status`：列出每份快照的代号、编号数、摘要，以及与 source 相比是 current 还是 stale。
+- 快照里的代号和曾用代号自动算作外部代号；快照里的类别别名也认（`FRX-DEC-1` 对到 `FRX-DECISION-1`），本仓库没有声明的类别也能核对。
+- `check`：带快照所属代号的编号，在快照里找得到就记入 `foreign_references`（带 `verified` 字段），找不到报 `ERR_UNREGISTERED_ENTITY` 并写明是哪份快照。快照文件读不了报 `ERR_EXTERNAL_SNAPSHOT`，检查不完整（退出码 3）。快照过期不判错，只由 `external status` 提示，这样一个项目新增编号不会让别的项目变红。
+- 同一个代号（含曾用代号）出现在两个项目里报 `ERR_NAMESPACE_REUSED`。
+- 导出文件和快照不作为正文扫描，也不进退役代号守卫（`excluded` 原因为 `export or external snapshot parsed separately`）。
+- `lookup` 查不到本地编号时，会到快照里找别的项目的编号，并注明来源。
+
+### 编号总表 `repo-ledger total --out docs/ID_TOTAL.md`
+
+- 一页 Markdown：开头是各项目一览（代号及曾用代号、项目名、编号数），后面每个项目一节，列出「编号 | 全名 | 状态」。
+- 首行是生成标记和来源摘要；`--check` 只比较不写入；拒绝覆盖不是它生成的文件。
+- 总表放在中台仓库（各项目快照都在那里）时就是各项目编号总表。
 
 ## 类别别名
 
