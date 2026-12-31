@@ -6,7 +6,7 @@ import pytest
 
 from repo_ledger.cli import main
 from repo_ledger.config import LedgerConfig
-from repo_ledger.registry import EntityRegistry
+from repo_ledger.registry import EntityRegistry, EntityRow, format_row
 
 HEADER = '<!-- schema: 1.0 -->\n# Registry\n\n| id | name | status | parent | order | anchor | supersedes | date | legacy | note |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n'
 
@@ -81,3 +81,78 @@ def test_dormant_index_is_name_only_and_hidden_prose_fails(project, capsys):
     assert 'secret note' not in page
     (project / 'main.md').write_text((project / 'main.md').read_text(encoding='utf-8').replace('| | |\n', '| | see DECISION-9 |\n'), encoding='utf-8')
     assert main(['index', '--root', str(project), '--json']) != 0
+
+
+@pytest.mark.parametrize('hidden_location', ['archive', 'primary'])
+@pytest.mark.parametrize(('note', 'rendered'), [
+    ('see docs/DECISION-9.md', 'see docs/DECISION-9.md'),
+    ('see data/DECISION-9/raw', 'see data/DECISION-9/raw'),
+    ('see https://example.com/DECISION-9', 'see <https://example.com/DECISION-9>'),
+    ('use `DECISION-9`', r'use \`DECISION-9\`'),
+    ('use ``DECISION-9 x``', r'use \`\`DECISION-9 x\`\`'),
+])
+def test_hidden_ids_in_machine_positions_remain_literal(project, capsys, hidden_location,
+                                                        note, rendered):
+    if hidden_location == 'primary':
+        archived = (project / 'archive.md').read_text(encoding='utf-8')
+        with (project / 'main.md').open('a', encoding='utf-8') as stream:
+            stream.write(archived[len(HEADER):].replace('| RETIRED |', '| DORMANT |'))
+        (project / 'archive.md').write_text(HEADER, encoding='utf-8')
+    registry = EntityRegistry.load_configured(project, LedgerConfig.load(project / 'ledger.toml'))
+    registry.update('DECISION-1', note=note)
+
+    assert main(['index', '--root', str(project), '--json']) == 0
+    capsys.readouterr()
+    page = (project / 'index/DECISION.md').read_text(encoding='utf-8')
+    assert f'note: {rendered}\n' in page
+    assert main(['index', '--check', '--root', str(project), '--json']) == 0
+    assert json.loads(capsys.readouterr().out)['status'] == 'PASS'
+
+
+@pytest.mark.parametrize('note', [
+    'see DECISION-9',
+    'see DECISION-9 Old',
+    'use `DECISION-9` then see DECISION-9 Old',
+    'see DECISION-1/DECISION-9',
+])
+def test_hidden_prose_still_fails_after_machine_position_exemptions(project, capsys, note):
+    registry = EntityRegistry.load_configured(project, LedgerConfig.load(project / 'ledger.toml'))
+    registry.update('DECISION-1', note=note)
+
+    assert main(['index', '--root', str(project), '--json']) == 1
+    issue = json.loads(capsys.readouterr().out)['issues'][0]
+    assert issue['code'] == 'ERR_INDEX_HIDDEN_REFERENCE'
+    assert issue['entity'] == 'DECISION-9'
+    assert not (project / 'index').exists()
+
+
+@pytest.mark.parametrize(('primary_serials', 'archive_serials', 'expected_rc'), [
+    ([3], [1, 2], 0),
+    ([1, 3], [2], 0),
+    ([1], [3], 1),
+    ([2], [3], 1),
+    ([1], [10**20], 1),
+])
+def test_combined_gap_check_returns_structured_diagnostics(project, capsys, primary_serials,
+                                                          archive_serials, expected_rc):
+    config_path = project / 'ledger.toml'
+    config_path.write_text(config_path.read_text(encoding='utf-8').replace(
+        '[ledger]\n', '[ledger]\nallow_gaps=false\n'), encoding='utf-8')
+    for filename, serials, status in [('main.md', primary_serials, 'ACTIVE'),
+                                      ('archive.md', archive_serials, 'RETIRED')]:
+        rows = [EntityRow(f'DECISION-{serial}', 'Entry', status, order=str(serial),
+                          anchor='evidence.md', date='2026-10-10') for serial in serials]
+        (project / filename).write_text(
+            HEADER + ''.join(format_row(row) + '\n' for row in rows), encoding='utf-8')
+    sources = [config_path, project / 'main.md', project / 'archive.md']
+    before = [path.read_bytes() for path in sources]
+    entity_id = f'DECISION-{primary_serials[0]}'
+
+    assert main(['lookup', entity_id, '--root', str(project), '--json']) == expected_rc
+    result = json.loads(capsys.readouterr().out)
+    if expected_rc:
+        assert result['status'] == 'FAIL'
+        assert result['issues'][0]['code'] == 'ERR_SERIAL_GAP'
+    else:
+        assert result['id'] == entity_id
+    assert [path.read_bytes() for path in sources] == before

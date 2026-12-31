@@ -286,7 +286,7 @@ class EntityRegistry:
                 typ, number = row.id.rsplit('-', 1)
                 serials.setdefault(typ, []).append(int(number))
             for typ, numbers in serials.items():
-                if sorted(numbers) != list(range(1, max(numbers) + 1)):
+                if any(number != expected for expected, number in enumerate(sorted(numbers), 1)):
                     raise LedgerError("ERR_SERIAL_GAP", "Gap in combined issued IDs", f"{primary}:1:1", typ)
         return reg
 

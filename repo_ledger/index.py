@@ -313,14 +313,14 @@ class _Renderer:
         code = _backticked(value)
         for match in self.mention.finditer(value):
             row = self.rows.get(match.group(0))
+            if _in_path(value, match.start(), match.end()) or any(
+                    start <= match.start() < end for start, end in code):
+                continue
             if row is not None and row.id not in self.visible_ids:
                 raise LedgerError("ERR_INDEX_HIDDEN_REFERENCE",
                                   "Primary index prose references a hidden entity; rewrite the live prose explicitly before indexing",
                                   f"{self.registry.path}:1:1", row.id)
             if row is None or value.startswith(" " + row.name, match.end()):
-                continue
-            if _in_path(value, match.start(), match.end()) or any(
-                    start <= match.start() < end for start, end in code):
                 continue
             pieces += [value[position:match.end()], " " + row.name]
             position = match.end()
