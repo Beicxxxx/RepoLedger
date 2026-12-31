@@ -108,14 +108,23 @@ repo-ledger check --json
 | --- | --- |
 | `repo-ledger init` | 初始化配置和带 schema 的账本 |
 | `repo-ledger allocate TASK "Title" --anchor docs/proposal.md` | 校验锚点并分配新 ID |
-| `repo-ledger lookup TASK-1 --json` | 按当前 ID 或历史 `legacy` 别名返回当前实体 |
+| `repo-ledger lookup TASK-1 --json` | 按当前 ID 或历史 `legacy` 别名返回当前实体；文本输出另列父实体、祖先路径与直接子实体，`--json --relations` 加 `ancestors` 与 `children` |
+| `repo-ledger lookup TASK-3 --ref` | 打印汇报用的一行：`TASK-3 名称（↳ TASK-2 父实体名称）`，无父实体时只有 ID 与名称 |
 | `repo-ledger search "rate" --json --limit 5` | 按 ID、名称或 legacy 字面子串查找有限候选 |
-| `repo-ledger update TASK-1 --status READY --expected-status BACKLOG --json` | 在短锁内校验并更新状态；可用 `--note` 更新备注 |
+| `repo-ledger update TASK-1 --status READY --expected-status BACKLOG --json` | 在短锁内校验并更新状态；可用 `--note` 更新备注，`--parent TASK-4` 改挂父实体（`--parent ""` 解除），ID 不变 |
 | `repo-ledger check --json` | 只读校验工作树，输出诊断和可审计的扫描范围 |
 | `repo-ledger check-legacy --json` | 单独运行退役代号守卫；`check` 已自动聚合它 |
 | `repo-ledger check-naming --json` | 单独运行全名守卫与字母序号守卫（含历史文字基线）；`check` 已自动聚合它 |
 | `repo-ledger check-naming --emit-baseline` | 打印当前历史文字违规的基线行（只打印，不写文件；守卫尚未开启时也照样评估，便于先建基线再开守卫） |
-| `repo-ledger tree` | 输出简易实体与父关系列表 |
+| `repo-ledger check-public [--stdin] --json` | 对外检查：声明为对外的文件（或标准输入）里出现内部编号即报错；见[项目代号与对外检查](docs/namespaces.md) |
+| `repo-ledger migrate-namespace --map TASK-11..16=ECP --json` | 迁移预览：把共用账本改成多课题账本前，列出新编号、关系改写、未分配行、冲突、下一个编号和正文里的旧写法；只读 |
+| `repo-ledger migrate-namespace --map ... --apply [--name KEY=名称] [--rewrite GLOB]` | 迁移正式执行：预览为 READY 时改登记表、追加 `[namespaces]`、设好每个代号的下一个编号；只改写 `--rewrite` 指定文件里的旧编号 |
+| `repo-ledger namespace rename OLD NEW [--apply]` | 改代号：旧代号保留为曾用代号；多课题账本另改登记表里的编号；不加 `--apply` 只预览 |
+| `repo-ledger suspects [--json]` | 可疑写法报告：列出 `task16`、`Task-16`、`G0b` 这类像编号却不合规范的写法；只报告，永远不失败 |
+| `repo-ledger export [--check]` | 把本账本的编号导出为确定的 JSON，供别的项目做快照 |
+| `repo-ledger external sync\|status` | 把别的项目的导出复制成本仓库的快照；或查看快照是否过期 |
+| `repo-ledger total --out FILE [--check]` | 生成各项目编号总表（本账本加全部快照） |
+| `repo-ledger tree [ID] [--type TYPE] [--all] [--json]` | 父子树：给 ID 时只列该实体的祖先与子树，`--type` 只列该类型的顶层实体，`--all` 也列非 ACTIVE 的决定；同级按类型声明顺序、计划位置、ID 数字排序 |
 | `repo-ledger index --out docs/ledger-index` | 为每个已声明类型写一页 Markdown 目录，另写总览页；省略 `--out` 时读 `[index] out_dir` |
 | `repo-ledger index --check` | 在内存中重新生成并与磁盘逐字节比较，列出缺失、过期与多余页面；不写任何文件 |
 
@@ -123,7 +132,9 @@ repo-ledger check --json
 
 搜索忽略大小写，不猜测简称、不使用正则或语义相似度。默认最多返回 5 条，`--limit` 范围为 1–100；`total` 表示全部命中数。先核对候选并 lookup，再判断是否需要新实体。没有搜索命中不等于语义上不存在重复任务。
 
-更新只接受当前 ID，只能修改 status/note，不能借 legacy 改派实体。锁内重新读取配置和账本后原子写入，与 allocate 使用同一短锁。`--expected-status` 可检测状态是否已被他人更改；冲突时重新查询和判断，不盲目重试。它不检测同状态的备注覆盖或状态往返，也不是跨克隆事务。`--note ""` 清空备注；状态合法并不证明工作完成，迁移矩阵仍未实现。
+更新只接受当前 ID，只能修改 status/note/parent/order，不能借 legacy 改派实体。
+
+从属关系只记在 `parent` 字段，编号保持扁平：`TASK-100` 挂在 `TASK-30` 下时不改名为 `TASK-30.1`。层级编号在改挂父实体或升为顶层时要么改名（旧引用全断），要么名不副实；`parent` 字段改挂时 ID 不变，`update --parent` 在锁内校验目标存在、无自引用与环。要在汇报中看出从属，用 `lookup --ref`、`tree ID` 或 `index` 目录页。锁内重新读取配置和账本后原子写入，与 allocate 使用同一短锁。`--expected-status` 可检测状态是否已被他人更改；冲突时重新查询和判断，不盲目重试。它不检测同状态的备注覆盖或状态往返，也不是跨克隆事务。`--note ""` 清空备注；状态合法并不证明工作完成，迁移矩阵仍未实现。
 
 ### 按类型目录页（`repo-ledger index`）
 
@@ -209,6 +220,8 @@ history_globs = ["docs/archive/**", "CHANGELOG.md"]
 live_globs = []
 ```
 
+项目代号（`[namespaces]`，规范写法 `代号-类别-数字`，如 `FRX-DEC-298`）、类别别名（`aliases`）、共用类别目录（`[ledger] extends = "research"`）与对外检查（`[public_guard]`）都按项目开启，未声明时 `check` 输出与之前逐字节相同，规格见[项目代号与对外检查](docs/namespaces.md)。
+
 自定义类型的完整例子见 [示例配置](examples/basic_project/ledger.toml)；配置字段、空值、转义与诊断语义见[架构与格式](docs/rfc-architecture.md)。
 
 ## Agent 接入
@@ -265,6 +278,10 @@ Agent A 在交接文档中引用 `TASK-1`，Agent B 读取运行上下文后执�
 | 状态迁移基线、完成证据策略、历史删除审计 | 后续工作 |
 | hook install、CI 合并门禁 | 尚未提供 |
 | 多 worktree 或跨克隆铸号 | 不支持；linked worktree 分配明确拒绝 |
+| 项目代号、曾用代号、外部代号审计、类别别名、共用类别目录、对外检查 | 已实现，按项目开启 |
+| 多课题账本（每个代号各自计数）、迁移预览 | 已实现；迁移只出预览 |
+| 导出、跨仓库快照核对、代号不重复检查、编号总表 | 已实现；快照过期只提示 |
+| 迁移正式执行、代号改名命令 | 未实现（后续步骤） |
 
 `check` 通过仅表示**本次工作树配置范围内的校验通过**。扫描期间并发编辑不提供一致性快照保证。编号回退保护依赖保留主工作区的 `.git` 高水位元数据，不能视为跨克隆原子分配保证。
 

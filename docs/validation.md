@@ -105,3 +105,41 @@ python -m repo_ledger --help、pyproject.toml 解析及 git diff --check 通过�
 新增 `repo_ledger/naming.py`（全名守卫、字母序号守卫、只减不增的历史文字基线）、`check-naming` 命令与 `--emit-baseline`，并由 `check` 聚合。红先行：新测试文件 `tests/test_naming_guards.py` 先对只有接口、不做检测的桩模块运行，62 failed / 49 passed（通过的 49 条是「不应误报」与配置拒绝用例）；实现后全绿。之后两次规则细化同样先红后绿：`§D.3` 类字母前缀带点的章节指针（1 failed → 绿），步骤号与不带点的行首标签（4 failed → 绿）。全套 RepoLedger 测试 256 passed（原 135 + 新 121；最后一条是「守卫关闭时也能打印基线」，同样先红后绿），Windows、Python 3.14.5。
 
 在字体仓库的 linked worktree 上试运行（项目 `ledger.toml` 在该分支开启两条守卫，规则版本 1）：全名守卫扫描 14 个面向用户的文件、字母序号守卫扫描 410 个 Markdown 文件，共 1,638 处命中；其中 1,496 处在历史文字（95 个文件），记入 1,030 行基线；142 处在活文件（14 个文件：81 处缺全名、61 处字母序号），作为清理工作表，`check` 因此为红，这是预期的红先行证据。两条守卫合计约 6 秒。抽查未发现误报；已知漏报（裸 `2a`、字母名称、跨行全名、顿号字母枚举）写入架构文档。
+
+## 项目代号、类别别名、共用类别目录与对外检查（2026-12-27）
+
+TASK-5 项目代号、类别别名、共用类别目录与对外检查。环境：Linux 云端会话，Python 3.13.18。
+
+- 新增 `tests/test_namespaces.py` 34 个用例：带代号与曾用代号的本地编号、外部代号审计、未知代号报错、`FRX2-TASK-2` 与 `FRX-TASK-22` 不混淆、`lookup`/`search` 接受等价写法、代号格式与总台规则的拒绝与接受用例、别名共用计数器、别名撞名拒绝、research 目录内容、`extends` 继承与覆盖、决定视图按别名识别、对外检查认全部写法（代码块与 LaTeX 注释也扫、`2.3` 类 legacy 不认、PDF 排除、例外记入审计）、`check` 集成、`--stdin`。
+- 全套：改动前 412 passed；改动后 446 passed（新增 34）。
+- 未开启时的回归：在 cjk-font-cross-family-adaptation、cjk-font-variable-components、astro-barrier-bench、mlip-label-conventions、font-repertoire-expansion 五个仓库的浅克隆上，分别用改动前与改动后的代码运行 `check --json`，五份输出逐字节相同（后两个仓库因浅克隆缺历史，两版都以退出码 3 结束）。
+- 开启试验：在 cjk-font-cross-family-adaptation 的临时副本中加 `[namespaces]`（default = "CFA"，external 含 LCB），删去为别的仓库编号设的 `reference_exemptions`，把正文写成 `LCB-TASK-18`：`check` 通过，该编号记入 `foreign_references`。
+
+未验证：Windows 与 macOS；跨仓库快照核对（后续步骤）。
+
+## 多课题账本与迁移预览（2026-12-27）
+
+TASK-6 多课题账本与迁移预览。环境：Linux 云端会话，Python 3.13.18。
+
+- 新增 `tests/test_multi_namespace.py` 18 个用例：多课题账本的检查（本代号、曾用代号、外部代号、旧写法交给退役代号守卫、不带代号报 `ERR_AMBIGUOUS_BARE_ID`、未知代号）、每个代号各自计数、缺 `--namespace` 与用曾用代号分配被拒、`lookup` 解码旧写法与曾用代号、`tree` 与目录页、登记表的代号规则、课题分仓后接着编号、迁移预览的输出与「不写文件」、未分配行与冲突、错误的 `--map`、已是多课题账本时拒绝预览。
+- 全套：改动前 446 passed；改动后 464 passed（新增 18）。
+- 未开启时的回归：五个项目仓库的 `check --json` 输出与第 1 步之前的主分支逐字节相同。
+- 试运行：在 cjk-font-cross-family-adaptation 的临时副本上运行迁移预览（全部类别映射到 CFA），结果为 BLOCKED，原因是三条 CLAIM 的 legacy 列已有别名；正文里有 44 处旧写法，其中 40 处在退役代号守卫范围内。工作树无任何改动。这也说明单课题仓库应写 `default`，不必迁移。
+
+## 导出、跨仓库快照核对与编号总表（2026-12-27）
+
+TASK-7 导出、跨仓库快照核对与编号总表。环境：Linux 云端会话，Python 3.13.18。
+
+- 新增 `tests/test_external.py` 11 个用例：导出确定且受 `check` 核对、同步后按快照核对带代号的外部编号（曾用代号、类别别名、本仓库未声明的类别、找不到时写明快照）、快照过期只由 `external status` 提示而 `check` 仍通过、`lookup` 从快照回答、快照缺失时检查不完整、代号跨项目重复报错、编号总表的生成与 `--check` 与拒绝覆盖手写文件、配置校验。
+- 全套：改动前 464 passed；改动后 475 passed（新增 11）。
+- 未开启时的回归：五个项目仓库的 `check --json` 输出与第 1 步之前的主分支逐字节相同。
+- 试运行（均在临时改动或副本上，已复原）：在 font-repertoire-expansion 的克隆上临时加 `[namespaces]` 与 `[export]`，导出 762 个编号（含归档表）、11 个类别；把这份导出作为 cjk-font-cross-family-adaptation 副本的快照，`FRX-TASK-33`、`FRX-DECISION-65` 核对通过，`FRX-TASK-9999` 报未登记；`lookup FRX-TASK-33` 返回「预训练 ×2」；总表列出 CFA 15 个、FRX 762 个编号。
+
+## 迁移正式执行、改代号与可疑写法报告（2026-12-28）
+
+TASK-8 迁移正式执行、改代号与可疑写法报告。环境：Linux 云端会话，Python 3.13.18。
+
+- 新增 `tests/test_step4.py` 11 个用例：迁移正式执行全过程（新编号、legacy 填旧编号、追加的 `[namespaces]`、只改写 `--rewrite` 指定的文件、旧写法可 `lookup`、ECP 接着分到 ECP-TASK-17、LCB 接着分到 LCB-TASK-21、未改写的冻结稿由退役代号守卫报告）、BLOCKED 时拒绝且不写任何文件、已有 `[namespaces]` 时拒绝、单课题账本改代号（预览不写文件；执行后子表名、`default`、`former` 正确，登记表逐字节不变，新旧写法都能查到）、多课题账本改代号（编号改写、曾用代号累加、接着分到 ECPX-TASK-18）、不合规新代号被拒、可疑写法报告。
+- 全套：改动前 475 passed；改动后 486 passed（新增 11）。
+- 未开启时的回归：五个项目仓库的 `check --json` 输出与第 1 步之前的主分支逐字节相同。
+- 试运行（只读）：在五个项目仓库的浅克隆上运行 `suspects`。cjk-font-cross-family-adaptation 1 处（`G0b`），cjk-font-variable-components 与 astro-barrier-bench 0 处，mlip-label-conventions 6386 处（主要是 `task28`、`task12`、`task10`，多数来自 `results/task28/` 这类目录名和数据文件），font-repertoire-expansion 21827 处（`gate15`、`gate27` 各 6693 处，其中 6668 处在同一个数据文件里）。报告只列出，不判断哪些是临时代号。

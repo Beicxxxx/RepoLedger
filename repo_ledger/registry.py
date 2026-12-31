@@ -27,11 +27,36 @@ LAYOUTS = {
     tuple(LEGACY_TABLE_HEADER): LEGACY_FIELDS,
 }
 RegistryError = LedgerError
-ID_RE = re.compile(r"([A-Z][A-Z_]*)-([1-9][0-9]*)")
+# Group 1 is the counter scope: TYPE, or KEY-TYPE in a several-project ledger.
+ID_RE = re.compile(r"((?:[A-Z0-9]{1,5}-)?[A-Z][A-Z_]*)-([1-9][0-9]*)")
+
+
+def scope_type(config, scope):
+    """Declared type of a counter scope, enforcing this ledger's project-key rule."""
+    ns = config.namespaces
+    if "-" in scope:
+        key, type_name = scope.split("-", 1)
+        if not ns.qualified or key not in ns.keys:
+            raise LedgerError("ERR_INVALID_ID_FORMAT",
+                              "A project-key prefix in the registry needs a several-project ledger "
+                              "that declares this key in [namespaces] keys")
+    else:
+        type_name = scope
+        if ns.qualified:
+            raise LedgerError("ERR_INVALID_ID_FORMAT",
+                              "Every ID in a several-project ledger carries its project key (KEY-TYPE-N)")
+    if type_name not in config.types:
+        raise LedgerError("ERR_INVALID_ID_FORMAT", "Unknown type or noncanonical ID")
+    return type_name
 ORDER_RE = re.compile(r"[1-9][0-9]*")
 
+_CONTROL_RE = re.compile("[\x00-\x1f\x7f\x85\u2028\u2029]")
+# One token per escape, unescaped pipe or run of plain text, so a long note is not walked per character.
+_CELL_TOKEN_RE = re.compile(r"\\(.?)|(\|)|([^\\|]+)", re.S)
+
+
 def encode(value):
-    if value != value.strip() or any(ord(c) < 32 or c in "\x7f\x85\u2028\u2029" for c in value):
+    if value != value.strip() or _CONTROL_RE.search(value):
         raise LedgerError("ERR_INVALID_FIELD", "Fields cannot contain control characters or outer whitespace")
     return value.replace("\\", "\\\\").replace("|", "\\|")
 
@@ -45,20 +70,17 @@ def _split_row_cells(line, expected_columns=None):
     if not line.startswith("|") or not line.endswith("|"):
         raise LedgerError("ERR_ROW_FORMAT", "Expected a pipe-delimited row")
     cells, cell = [], []
-    i = 1
-    while i < len(line):
-        char = line[i]
-        if char == "\\":
-            i += 1
-            if i >= len(line) or line[i] not in ("\\", "|"):
-                raise LedgerError("ERR_ESCAPE", f"Invalid escape at column {i}")
-            cell.append(line[i])
-        elif char == "|":
+    for match in _CELL_TOKEN_RE.finditer(line, 1):
+        escaped, pipe, text = match.groups()
+        if text is not None:
+            cell.append(text)
+        elif pipe:
             cells.append("".join(cell).strip())
             cell = []
+        elif escaped in ("\\", "|"):
+            cell.append(escaped)
         else:
-            cell.append(char)
-        i += 1
+            raise LedgerError("ERR_ESCAPE", f"Invalid escape at column {match.start() + 1}")
     if cell or (expected_columns is not None and len(cells) != expected_columns):
         expected = expected_columns if expected_columns is not None else "a valid number of"
         raise LedgerError("ERR_COLUMN_COUNT", f"Expected {expected} columns, got {len(cells)}")
@@ -186,8 +208,9 @@ class EntityRegistry:
                 values.setdefault("legacy", "")
                 row = EntityRow(**values)
                 match = ID_RE.fullmatch(row.id)
-                if not match or match[1] not in config.types:
+                if not match:
                     raise LedgerError("ERR_INVALID_ID_FORMAT", "Unknown type or noncanonical ID")
+                tname = scope_type(config, match[1])
                 if row.id in seen:
                     raise LedgerError("ERR_DUPLICATE_ID", "Duplicate entity")
                 if row.id in seen_legacy:
@@ -224,14 +247,14 @@ class EntityRegistry:
                         raise ValueError()
                 except ValueError:
                     raise LedgerError("ERR_INVALID_FIELD", "date must be YYYY-MM-DD")
-                if row.status not in config.types[typ].allowed_statuses:
+                if row.status not in config.types[tname].allowed_statuses:
                     raise LedgerError("ERR_INVALID_STATUS", "Status is not in the type vocabulary")
                 if row.parent and not ID_RE.fullmatch(row.parent):
                     raise LedgerError("ERR_INVALID_RELATION", "parent must be one ID")
                 targets = row.supersedes.split(",") if row.supersedes else []
                 if any(not ID_RE.fullmatch(t.strip()) for t in targets) or len(set(t.strip() for t in targets)) != len(targets):
                     raise LedgerError("ERR_INVALID_RELATION", "supersedes must contain distinct comma-separated IDs")
-                if config.types[typ].require_anchor and not row.anchor:
+                if config.types[tname].require_anchor and not row.anchor:
                     raise LedgerError("ERR_MISSING_ANCHOR", "anchor is required")
                 seen.add(row.id)
                 if row.legacy:
@@ -305,7 +328,37 @@ class EntityRegistry:
         atomic_write(self.path, text)
 
     def lookup(self, entity_id):
-        return next((row for row in self.rows if row.id == entity_id or (entity_id and row.legacy == entity_id)), None)
+        row = next((row for row in self.rows if row.id == entity_id or (entity_id and row.legacy == entity_id)), None)
+        if row is None and entity_id:
+            # Equivalent spellings of a local ID: project-key prefix, former key, or a type alias.
+            from .ids import resolve
+            resolved = resolve(self.config, entity_id)
+            if resolved.kind == "local" and resolved.local_id != entity_id:
+                row = next((r for r in self.rows if r.id == resolved.local_id), None)
+        return row
+
+    def ancestors(self, entity_id):
+        """Parent chain of an entity, root first; stops at a missing parent or a cycle."""
+        rows = {row.id: row for row in self.rows}
+        chain, seen = [], {entity_id}
+        current = rows.get(entity_id)
+        while current is not None and current.parent and current.parent not in seen:
+            seen.add(current.parent)
+            current = rows.get(current.parent)
+            if current is not None:
+                chain.append(current)
+        return chain[::-1]
+
+    def children(self, entity_id):
+        """Direct children of any type: declared type order, then plan order and ID number."""
+        return sorted((row for row in self.rows if row.parent == entity_id), key=self.sort_key)
+
+    def sort_key(self, row):
+        scope, serial = row.id.rsplit("-", 1)
+        type_name = scope.rsplit("-", 1)[-1]
+        types = list(self.config.types)
+        return (types.index(type_name) if type_name in types else len(types), type_name,
+                int(row.order) if ORDER_RE.fullmatch(row.order) else 0, scope, int(serial))
 
     def _main_worktree_root(self, operation="allocate"):
         root = self.path.resolve()
@@ -326,7 +379,7 @@ class EntityRegistry:
         return max(used, default=0) + 1
 
     def allocate(self, type_name, name="", status=None, parent="", anchor="", supersedes="",
-                 note="", legacy="", order=None):
+                 note="", legacy="", order=None, namespace=None):
         from .linter import check_registry_invariants
         root = self._main_worktree_root()
         state_path = root / ".git" / "repo-ledger-serials.json"
@@ -335,8 +388,28 @@ class EntityRegistry:
             if fresh.path.resolve() != self.path.resolve():
                 raise LedgerError("ERR_REGISTRY_PATH_CHANGED", "Registry path changed; reload before allocation")
             self.__dict__.update(fresh.__dict__)
+            # An alias spelling (DECISION for DEC) allocates in the declared type's single counter.
+            type_name = self.config.canonical_type(type_name) or type_name
             if type_name not in self.config.types:
                 raise LedgerError("ERR_INVALID_ID_FORMAT", "Unknown entity type")
+            ns = self.config.namespaces
+            if ns.qualified:
+                key = ns.current_key(namespace) if namespace else None
+                if key is None:
+                    raise LedgerError("ERR_NAMESPACE_REQUIRED",
+                                      "This ledger holds several projects; pass --namespace with one of "
+                                      + ", ".join(ns.keys), category="configuration")
+                if key != namespace:
+                    raise LedgerError("ERR_NAMESPACE_REQUIRED",
+                                      f"{namespace} is a former key; allocate under {key}",
+                                      category="configuration")
+                scope = f"{key}-{type_name}"
+            elif namespace:
+                raise LedgerError("ERR_NAMESPACE_REQUIRED",
+                                  "--namespace applies only to a ledger with several project keys",
+                                  category="configuration")
+            else:
+                scope = type_name
             issues = check_registry_invariants(self, root)
             if issues:
                 raise LedgerError(issues[0].code, issues[0].reason, issues[0].location, issues[0].entity)
@@ -351,20 +424,20 @@ class EntityRegistry:
             for row in self.rows:
                 typ, number = row.id.rsplit("-", 1)
                 state[typ] = max(state.get(typ, 0), int(number))
-            serial = state.get(type_name, 0) + 1
+            serial = state.get(scope, 0) + 1
             if not self.config.independent_order:
                 if order is not None:
                     raise LedgerError("ERR_ORDER_FIXED",
                                       "--order requires independent_order = true in ledger.toml")
                 planned = str(serial)
             elif order is None:
-                planned = str(self._next_order(type_name, parent))
+                planned = str(self._next_order(scope, parent))
             elif not ORDER_RE.fullmatch(order):
                 raise LedgerError("ERR_INVALID_ORDER",
                                   "--order must be a positive integer without leading zeros")
             else:
                 planned = order
-            row = EntityRow(f"{type_name}-{serial}", name, status or self.config.types[type_name].allowed_statuses[0],
+            row = EntityRow(f"{scope}-{serial}", name, status or self.config.types[type_name].allowed_statuses[0],
                             parent, planned, anchor, supersedes, datetime.date.today().isoformat(), note, legacy)
             # Validate the exact serialized candidate before either durable write.
             format_row(row, self.fields)
@@ -381,7 +454,7 @@ class EntityRegistry:
             if self.config.independent_order and self.config.unique_order_within_scope:
                 clash = next((existing for existing in self.rows
                               if existing.parent == parent
-                              and existing.id.rsplit("-", 1)[0] == type_name
+                              and existing.id.rsplit("-", 1)[0] == scope
                               and existing.order == planned), None)
                 if clash is not None:
                     raise LedgerError("ERR_DUPLICATE_ORDER",
@@ -395,7 +468,7 @@ class EntityRegistry:
             issues = check_registry_invariants(self, root)
             if issues:
                 raise LedgerError(issues[0].code, issues[0].reason, issues[0].location, issues[0].entity)
-            state[type_name] = serial
+            state[scope] = serial
             atomic_write(state_path, json.dumps(state, indent=2) + "\n")
             self.main_rows.append(row)
             all_rows = self.rows
@@ -406,13 +479,18 @@ class EntityRegistry:
                 self.rows = all_rows
             return row
 
-    def update(self, entity_id, *, status=None, note=None, order=None, expected_status=None):
-        """Update mutable status, note and (when enabled) plan order under the allocation lock."""
+    def update(self, entity_id, *, status=None, note=None, order=None, expected_status=None,
+               parent=None):
+        """Update status, note, parent and (when enabled) plan order under the allocation lock.
+
+        parent re-attaches the entity under another parent ("" detaches it); the ID never
+        changes.  With independent_order and no explicit order, a moved entity takes the next
+        free plan position under its new parent."""
         from .linter import check_registry_invariants
 
-        if status is None and note is None and order is None:
+        if status is None and note is None and order is None and parent is None:
             raise LedgerError("ERR_NO_UPDATE",
-                              "Supply status, note, and/or order to update", entity=entity_id)
+                              "Supply status, note, parent and/or order to update", entity=entity_id)
 
         root = self._main_worktree_root("update")
         with FileLock(root / ".git" / "repo-ledger-allocate.lock"):
@@ -446,10 +524,20 @@ class EntityRegistry:
                                   f"Expected status {expected_status!r}, found {row.status!r}",
                                   location, entity=row.id)
 
-            type_name = row.id.rsplit("-", 1)[0]
+            scope = row.id.rsplit("-", 1)[0]
+            type_name = scope.rsplit("-", 1)[-1]
             next_status = row.status if status is None else status
             next_note = row.note if note is None else note
             next_order = row.order
+            next_parent = row.parent
+            if parent is not None:
+                if not isinstance(parent, str) or (parent and not ID_RE.fullmatch(parent)):
+                    raise LedgerError("ERR_INVALID_RELATION", "parent must be one ID or empty",
+                                      location, entity=row.id)
+                next_parent = parent
+                if (next_parent != row.parent and order is None
+                        and latest_config.independent_order):
+                    next_order = str(fresh._next_order(scope, next_parent))
             if order is not None:
                 if not latest_config.independent_order:
                     raise LedgerError("ERR_ORDER_FIXED",
@@ -461,8 +549,8 @@ class EntityRegistry:
                                       location, entity=row.id)
                 clash = next((other for other in fresh.rows
                               if latest_config.unique_order_within_scope
-                              and other.id != row.id and other.parent == row.parent
-                              and other.id.rsplit("-", 1)[0] == type_name
+                              and other.id != row.id and other.parent == next_parent
+                              and other.id.rsplit("-", 1)[0] == scope
                               and other.order == order), None)
                 if clash is not None:
                     raise LedgerError("ERR_DUPLICATE_ORDER",
@@ -483,7 +571,8 @@ class EntityRegistry:
                     exc.issue.entity = row.id
                     raise
 
-            candidate = replace(row, status=next_status, note=next_note, order=next_order)
+            candidate = replace(row, status=next_status, note=next_note, order=next_order,
+                                parent=next_parent)
             try:
                 format_row(candidate, fresh.fields)
             except LedgerError as exc:

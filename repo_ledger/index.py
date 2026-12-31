@@ -152,7 +152,8 @@ def _link_target(path):
 
 
 def _type(entity_id):
-    return entity_id.rsplit("-", 1)[0]
+    # The type part, also for KEY-TYPE-N in a several-project ledger.
+    return entity_id.rsplit("-", 1)[0].rsplit("-", 1)[-1]
 
 
 def _serial(entity_id):
@@ -258,13 +259,14 @@ class _Renderer:
         self.root, self.config, self.registry, self.out_dir = root, config, registry, out_dir
         self.digest = digest
         self.rows = {row.id: row for row in registry.rows}
-        decision = config.types.get("DECISION")
+        decision_type = config.canonical_type("DECISION")
+        decision = config.types.get(decision_type) if decision_type else None
         activation = decision is not None and "ACTIVE" in decision.allowed_statuses
         self.visible_rows = [row for row in registry.main_rows
-                             if not (activation and _type(row.id) == "DECISION" and row.status != "ACTIVE")]
+                             if not (activation and _type(row.id) == decision_type and row.status != "ACTIVE")]
         self.visible_ids = {row.id for row in self.visible_rows}
         self.dormant_rows = [row for row in registry.main_rows
-                             if activation and _type(row.id) == "DECISION" and row.status == "DORMANT"]
+                             if activation and _type(row.id) == decision_type and row.status == "DORMANT"]
         self.type_order = {name: position for position, name in enumerate(config.types)}
         # The evidence column keeps the registry's own name: "anchor" or the project "owner".
         self.anchor_label = registry.table_header[registry.fields.index("anchor")]

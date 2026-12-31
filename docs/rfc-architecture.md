@@ -131,6 +131,10 @@ JSON scope 给出 tracked、untracked、git_ignored、ignore_globs、scanned、e
 
 check 集成：`[index]` 同时声明 `out_dir` 与 `check = true` 时，`repo-ledger check` 以只读方式运行同一比较，每处差异报 ERR_INDEX_STALE，位置为 `<out_dir>/<页面>:1:1`；JSON 只新增 `scope.index`（out_dir、registry_sha256、pages、missing、stale、extra），已有字段不变。只有与再生成结果逐字节一致的页面才按精确路径从引用扫描与退役代号守卫中排除，原因写入 excluded：这些页面的内容就是账本内容，已由逐字节再生成校验，正如账本本身单独解析而不作为正文扫描。缺失或过期的页面（手改、手写的文件或符号链接）不排除，按普通文件扫描，其上的命中与 ERR_INDEX_STALE 一起报告，重新生成后随之消失；符号链接不被跟随，报扫描不完整。目录中的其他文件照常扫描。`check-legacy` 在 `check = true` 时先运行同一比较，与 `lint_all` 使用同一排除范围，只跳过逐字节一致的页面；比较只决定排除范围，差异本身仍由 check 报告。无法重新生成时报 ERR_INDEX_UNVERIFIED，类别为 incomplete（退出码 3），不会判为通过；此时没有页面被排除，已有页面按普通文件扫描。未声明 `[index]`，或 `check` 为 false 时，check 的行为与输出和以前完全相同，生成页按普通文件扫描。
 
+## 项目代号、类别别名与对外检查
+
+规格见 [docs/namespaces.md](namespaces.md)。要点：规范写法 `代号-类别-数字`，从右往左解析；代号 1–5 个 A–Z/0–9 且含字母，一位代号只给领域总台；曾用代号永久可查、不再分配；别名共用计数器；对外检查扫描对外文件的全部字符。全部按项目开启，未声明时行为不变。
+
 ## 查询、缓存与更新
 
 `search QUERY --json --limit 5` 只读解析账本，在 id/name/legacy 上做忽略大小写的字面子串匹配。精确 ID/legacy 命中优先，其次精确名称，再次普通子串；同级保留账本行序。返回 query、total、limit 和有限 results，每项含 id/name/status/anchor/parent/supersedes/legacy，不展开 note 或历史。空查询及 1–100 范围外的 limit 拒绝。搜索不做正则、拼写规范化或语义去重。

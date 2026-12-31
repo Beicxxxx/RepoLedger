@@ -1,8 +1,11 @@
 """Read-only working tree validation with an auditable scan inventory."""
+import bisect
 import fnmatch
+import itertools
 from pathlib import Path
 import re
 from .errors import Issue, LedgerError
+from .ids import classify, reference_pattern
 from .git import inventory, safe_file
 
 # Pages written by repo-ledger index are registry content; with [index] check = true a page that
@@ -26,7 +29,7 @@ def check_registry_invariants(registry, root):
     issues = []
     emit = _emitter(registry, issues)
     for row in registry.rows:
-        cfg = registry.config.types[row.id.rsplit("-", 1)[0]]
+        cfg = registry.config.types[row.id.rsplit("-", 1)[0].rsplit("-", 1)[-1]]
         anchor = row.anchor
         if not anchor and cfg.require_anchor:
             emit("ERR_MISSING_ANCHOR", row, "A tracked evidence file is required")
@@ -83,6 +86,10 @@ def relation_issues(registry):
                         stack.append((target, False))
     return issues
 
+_LEFT_JOINED = re.compile(r"[\w-]")
+DATA_FILE_REASON = "export or external snapshot parsed separately"
+
+
 def scan(root, registry, generated=frozenset()):
     tracked, new, git_ignored = inventory(root)
     cfg = registry.config
@@ -93,9 +100,31 @@ def scan(root, registry, generated=frozenset()):
                                       for path, tokens in cfg.reference_exemptions.items()},
              "suppressed": [], "scanned": [], "excluded": []}
     issues = []
-    prefixes = "|".join(re.escape(t) for t in cfg.types)
-    pattern = re.compile(rf"(?<![\w-])(?:{prefixes})-[0-9]+(?![\w-])")
+    # The left boundary is tested in Python: a leading look-behind stops the regex engine from
+    # skipping ahead on the first letters, which made this scan several times slower.
+    snapshots, snapshot_owner = [], {}
+    if cfg.externals:
+        from .external import key_reuse_issues, load_snapshots
+        snapshots, snapshot_issues = load_snapshots(root, cfg)
+        issues += snapshot_issues + key_reuse_issues(cfg, snapshots)
+        for snap in snapshots:
+            for spelling in snap.keys:
+                snapshot_owner.setdefault(spelling, snap)
+        audit["external"] = [{"snapshot": snap.path, "keys": sorted(snap.names),
+                              "entities": len(snap.entities), "sha256": snap.digest} for snap in snapshots]
+    pattern = reference_pattern(cfg, extra_spellings={a for snap in snapshots for a in snap.aliases})
     known = {r.id for r in registry.rows}
+    data_files = set(cfg.data_files())
+    namespaced = cfg.namespaces.configured
+    aliased = bool(cfg.type_aliases())
+    if namespaced:
+        # Added only with [namespaces]; every existing field is unchanged otherwise.
+        audit["namespaces"] = {"default": cfg.namespaces.default,
+                               "keys": list(cfg.namespaces.keys),
+                               "former": [f for spec in cfg.namespaces.keys.values() for f in spec.former],
+                               "external": list(cfg.namespaces.external),
+                               "foreign_references": [], "foreign_count": 0}
+    legacy_aliases = {r.legacy for r in registry.rows if r.legacy}
     exemptions = [(path, set(tokens)) for path, tokens in cfg.reference_exemptions.items()
                   if cfg.reference_exemptions]
     for rel in sorted(tracked | new):
@@ -104,6 +133,8 @@ def scan(root, registry, generated=frozenset()):
             reason = "authoritative registry parsed separately"
         elif rel in generated:
             reason = GENERATED_PAGE_REASON
+        elif rel in data_files:
+            reason = DATA_FILE_REASON
         elif any(fnmatch.fnmatchcase(rel, p) for p in cfg.ignore_globs):
             reason = "configured ignore"
         elif Path(rel).suffix not in set(cfg.code_extensions) | {".md"}:
@@ -118,22 +149,82 @@ def scan(root, registry, generated=frozenset()):
             issues.append(Issue("ERR_SCAN_INCOMPLETE", f"{rel}:1:1", "", str(exc),
                                 "Restore a readable UTF-8 regular file in the repository.", "incomplete"))
             continue
-        for number, line in enumerate(content.splitlines(), 1):
-            for match in pattern.finditer(line):
-                if match[0] not in known:
-                    exemption = next((tokens for path, tokens in exemptions
-                                      if _matches_glob(rel, path) and match[0] in tokens), None)
-                    if exemption is not None:
-                        # Narrow, declared suppression: recorded, never silent.
-                        if len(audit["suppressed"]) < 50:
-                            audit["suppressed"].append(
-                                {"file": rel, "line": number, "column": match.start() + 1,
-                                 "token": match[0]})
-                        continue
-                    issues.append(Issue("ERR_UNREGISTERED_ENTITY", f"{rel}:{number}:{match.start()+1}",
-                                        match[0], "Reference has no registered entity",
-                                        "Lookup existing entities; fix a typo, allocate a genuinely "
-                                        "new entity, or declare a narrow reference_exemptions token."))
+        # One pass over the whole file; line numbers are worked out only for unknown tokens.
+        # Every splitlines() separator is outside [\w-], so whole-text matches equal per-line ones.
+        starts = None
+        for match in pattern.finditer(content):
+            token = match[0]
+            if token in known or (match.start() and _LEFT_JOINED.match(content, match.start() - 1)):
+                continue
+            resolved = None
+            owner = snapshot_owner.get(match["ns"]) if namespaced and match["ns"] else None
+            if owner is not None:
+                if starts is None:
+                    starts = list(itertools.accumulate(
+                        (len(part) for part in content.splitlines(keepends=True)), initial=0))
+                number = bisect.bisect_right(starts, match.start())
+                column = match.start() - starts[number - 1] + 1
+                if owner.find(match["ns"], match["type"], match["num"]) is not None:
+                    ns_audit = audit["namespaces"]
+                    ns_audit["foreign_count"] += 1
+                    if len(ns_audit["foreign_references"]) < 50:
+                        ns_audit["foreign_references"].append(
+                            {"file": rel, "line": number, "column": column, "token": token,
+                             "verified": owner.path})
+                else:
+                    issues.append(Issue("ERR_UNREGISTERED_ENTITY", f"{rel}:{number}:{column}", token,
+                                        f"Not in the snapshot {owner.path} of project {owner.keys[match['ns']]}",
+                                        "Check the ID with lookup; if the other project added it recently, "
+                                        "run repo-ledger external sync."))
+                continue
+            if namespaced or aliased:
+                resolved = classify(cfg, match["ns"] if namespaced else "", match["type"], match["num"])
+                if resolved.kind == "local" and resolved.local_id in known:
+                    continue
+                if resolved.kind == "invalid":
+                    # A type spelling only another project's snapshot declares, without its key.
+                    continue
+            if starts is None:
+                starts = list(itertools.accumulate(
+                    (len(part) for part in content.splitlines(keepends=True)), initial=0))
+            number = bisect.bisect_right(starts, match.start())
+            column = match.start() - starts[number - 1] + 1
+            if resolved is not None and resolved.kind == "foreign":
+                # Another project's ID: recorded for audit; snapshots that verify it come later.
+                ns_audit = audit["namespaces"]
+                ns_audit["foreign_count"] += 1
+                if len(ns_audit["foreign_references"]) < 50:
+                    ns_audit["foreign_references"].append(
+                        {"file": rel, "line": number, "column": column, "token": token})
+                continue
+            if resolved is not None and resolved.kind == "bare":
+                if token in legacy_aliases:
+                    # A pre-migration spelling: lookup decodes it and the legacy guard reports it.
+                    continue
+                issues.append(Issue("ERR_AMBIGUOUS_BARE_ID", f"{rel}:{number}:{column}", token,
+                                    "A short TYPE-N names no entity in a ledger with several project keys",
+                                    "Write the project key, for example "
+                                    f"{next(iter(cfg.namespaces.keys))}-{token}, after checking with lookup."))
+                continue
+            if resolved is not None and resolved.kind == "unknown_namespace":
+                issues.append(Issue("ERR_UNKNOWN_NAMESPACE", f"{rel}:{number}:{column}", token,
+                                    f"Project key {resolved.namespace} is neither this ledger's key "
+                                    "nor a declared external key",
+                                    "Fix the project key, or add it to [namespaces] external if it is "
+                                    "another project's key."))
+                continue
+            exemption = next((tokens for path, tokens in exemptions
+                              if _matches_glob(rel, path) and token in tokens), None)
+            if exemption is not None:
+                # Narrow, declared suppression: recorded, never silent.
+                if len(audit["suppressed"]) < 50:
+                    audit["suppressed"].append(
+                        {"file": rel, "line": number, "column": column, "token": token})
+                continue
+            issues.append(Issue("ERR_UNREGISTERED_ENTITY", f"{rel}:{number}:{column}",
+                                token, "Reference has no registered entity",
+                                "Lookup existing entities; fix a typo, allocate a genuinely "
+                                "new entity, or declare a narrow reference_exemptions token."))
     return issues, audit
 
 
@@ -235,6 +326,8 @@ def scan_legacy(root, registry, generated=frozenset()):
             reason = "authoritative registry parsed separately"
         elif rel in generated:
             reason = GENERATED_PAGE_REASON
+        elif rel in cfg.data_files():
+            reason = DATA_FILE_REASON
         elif any(fnmatch.fnmatchcase(rel, pattern) for pattern in cfg.ignore_globs):
             reason = "configured ledger ignore"
         elif _matches_any(rel, guard.exclude_globs):
@@ -298,8 +391,14 @@ def lint_all(root, registry):
     if registry.config.index.check:
         from .index import verify_configured_index
         index_issues, _, generated = verify_configured_index(root, registry.config)
+    from .external import check_export
+    public_issues = check_export(root, registry)[0]
+    if registry.config.public_guard.enabled:
+        from .public import scan_public
+        public_issues += scan_public(root, registry)[0]
     return (check_registry_invariants(registry, root) + scan(root, registry, generated)[0]
-            + scan_legacy(root, registry, generated)[0] + index_issues + scan_naming(root, registry)[0])
+            + scan_legacy(root, registry, generated)[0] + index_issues + scan_naming(root, registry)[0]
+            + public_issues)
 
 def aggregate(issues):
     groups = {}
