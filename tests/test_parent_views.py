@@ -177,7 +177,7 @@ def test_scan_whole_text_keeps_line_columns_and_left_boundary(repo):
     reg = family(repo)
     (repo / "notes.md").write_text(
         "TASK-1 ok\r\nsee  TASK-77 and xTASK-78, -TASK-79, TASK-80x\nTASK-81 TASK-82\n",
-        encoding="utf-8")
+        encoding="utf-8", newline="")
     subprocess.run(["git", "add", "notes.md"], check=True, capture_output=True)
     issues, _ = scan(repo, reg)
     assert sorted((i.entity, i.location) for i in issues) == [
