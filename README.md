@@ -188,8 +188,10 @@ string_line_exemptions = {}
 - 名称、备注和 legacy 支持中文、竖线与反斜杠。写入时 `|` 编码为 `\|`，反斜杠编码为 `\\`。缺失 schema、坏行、重号、重复 legacy 或冲突标记会使检查失败。
 - 工作树扫描包含受控文件及未被 Git 忽略的新文件。`.md` 始终属于适用扩展名；其他扩展名由配置指定。JSON 列出实际扫描与排除项。
 - 退役代号守卫只接受枚举字面量（配置中的 `forbidden_tokens` 加登记表中的 legacy），内部对字面量转义后匹配；它不接受用户提供的“形状正则”。`scope_globs`、`exclude_globs`、整文件豁免、列掩码、教学围栏和定向行豁免都会写入 JSON 审计范围。守卫不是结构化 JSON key 审计，生成或转义的 key 仍需额外检查。
+- 短的退役代号可能同时是普通文字：化学式 `H2`、Hill 式 `C3 H3`、Grimme 色散校正 `D3`。`[legacy_guard.ambiguous_tokens]` 把这样的 token 声明为「有歧义」，并给出它仍然报告的文件 glob（非空）：只有这些文件里的命中报 `ERR_RETIRED_CODE`，其余扫描范围内的命中计入 JSON 审计的 `ambiguous_suppressed`（文件、行列、token，最多 50 条）与 `ambiguous_suppressed_count`，不静默丢弃。键必须是 `forbidden_tokens` 或登记表 legacy 中的字面 token，否则 `ERR_CONFIG`（退出码 `2`）。未声明时输出不变。
 - `[index]` 可选：`out_dir` 是仓库相对的目录页输出目录；`check = true`（需要 `out_dir`）让 `repo-ledger check` 同时运行目录页新鲜度检查，缺失、过期或多余页面报 `ERR_INDEX_STALE`，定位到 `<out_dir>/<页面>:1:1`。JSON 只新增 `scope.index`（out_dir、registry_sha256、pages、missing、stale、extra），已有字段不变。只有与再生成结果逐字节一致的页面才按精确路径从引用扫描和退役代号守卫中排除，并在 `excluded` 中写明原因 `generated index page verified by the index check`：这些页面的内容就是账本内容，已由逐字节再生成校验，页面上的 legacy 别名因此不会触发守卫。缺失或过期的页面（包括手改、手写的文件和符号链接）不排除，按普通文件扫描：过期页上的 legacy 别名等命中与 `ERR_INDEX_STALE` 一起报告，重新生成后随之消失；符号链接页不被跟随，报扫描不完整。目录中的其他文件照常扫描。`check-legacy` 与 `lint_all` 在 `check = true` 时运行同一比较，使用同一排除范围。无法重新生成（例如关系错误）时报 `ERR_INDEX_UNVERIFIED`，检查不完整（退出码 `3`），不会判为通过，此时页面不被排除、按普通文件扫描。未声明 `[index]` 或 `check` 为 false 时 `check` 行为完全不变，生成页按普通文件扫描（页面上的 legacy 别名会被守卫报告），此时应开启 `check`，或把页面放在扫描范围之外。
 - 命名守卫默认关闭，按项目开启：`[full_name_guard]` 在声明的面向用户文件里要求每个已登记 `TYPE-N`（及 `display_prefixes` 声明的显示层拼写，如 `任务-N`）都在同一行紧邻登记全名——编号后至多一个空格接全名、全名后接以编号开头的括号、或表格里编号与全名占相邻两格；`[letter_label_guard]` 在 Markdown 正文里拦带字母的序号（`§2a` `§B3.3` 类章节指针、`步骤 2a`、标题与行首列表号、表格首列序号、行内 `(a)`）。两者都跳过代码围栏与行内代码。精确规则与取舍见[架构与格式](docs/rfc-architecture.md)。
+- 化学与材料文字里有些记号形似字母序号：轨道 `3d` `4f`、Wyckoff 位置 `8b` `24d`、晶格参数 `(c)`、立体描述符 `(E)` `(D)`。`[letter_label_guard.allowed_tokens]` 按标签类别（`heading`、`list`、`table`、`inline`）列出这些字面 token；只有类别与 token 都匹配的命中被放行，因此只在 `inline` 声明的 `(c)` 写成行首列表号时仍报红。加载配置时，守卫不会以该类别报告的 token（如 `3D`、正则、带空格的值）直接拒绝（`ERR_CONFIG`）；章节指针与步骤号不能放行。放行的命中写入审计 `letter_label_guard.allowed`（计数）与 `allowed_hits`（文件、行列、token、类别，最多 50 条），也不进入基线。`ERR_LETTER_LABEL` 的原因里写着类别，照抄 token 即可。
 - `[naming_baseline]` 为不再改写的历史文字建棘轮基线：`path` 指向一份提交的 TSV（`check, file, line_sha256, count`），`history_globs` 减去 `live_globs` 的文件才能进基线。基线行只抑制同一文件中同一行文本上的违规；条目对不上现存违规即过期（红），活文件条目报范围错（红），而且整份基线按 `(check, line_sha256)` 计数不得多于同一规则版本下第一次提交的版本（红）——只能删行，删掉再重建也不能扩容；历史文件整体改名可以把行改指新路径。`check-naming --emit-baseline` 只打印建表内容，不写文件。
 
 ```toml
@@ -201,6 +203,16 @@ display_prefixes = { "任务" = "TASK" }
 [letter_label_guard]
 enabled = true
 scope_globs = ["*.md", "**/*.md"]
+
+# 可选：领域记号白名单（例：化学项目）
+# [letter_label_guard.allowed_tokens]
+# list = ["3d", "4f", "5d"]
+# table = ["8b", "24d", "16c", "48e"]
+# inline = ["(c)", "(E)", "(D)"]
+
+# 可选：有歧义的退役代号只在声明范围内报告
+# [legacy_guard.ambiguous_tokens]
+# "H2" = ["docs/tasks/**"]
 
 [naming_baseline]
 path = ".ledger/NAMING_BASELINE.tsv"

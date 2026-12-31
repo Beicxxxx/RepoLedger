@@ -73,6 +73,14 @@ Uppercase suffixes: without a section or step word, ``D`` is not read as a label
 letters count, so a heading, list item or first table cell that starts with a size
 such as ``7B`` is reported -- move the size later in the line.
 
+Domain allow-list: ``letter_label_guard.allowed_tokens`` maps the kinds heading, list,
+table and inline to literal tokens that are domain terms, not ordinals (orbitals ``3d``
+``4f``, Wyckoff sites ``8b`` ``24d``, the lattice axis ``(c)``, stereodescriptors
+``(E)``).  A hit is allowed only when both its kind and its exact token are declared, so
+``(c)`` allowed inline still reports a list item ``(c)``.  Config loading rejects a token
+the guard would not report as that kind (``reports_label``), section pointers and step
+numbers cannot be allowed, and every allowed hit is counted and listed in the audit.
+
 Deliberately not reported: letter names such as ``附录 B``, ``附表 A``,
 ``缺陷 A、B`` or ``Option 3R`` (several are registered entity names), bare ``2a``
 without a section marker, English ordinals (``1st``) and dimensions (``3D``).
@@ -100,7 +108,7 @@ import hashlib
 import re
 import subprocess
 
-from .config import relative_path
+from .config import ALLOWABLE_LABEL_KINDS, relative_path
 from .errors import Issue, LedgerError
 from .git import git, inventory, safe_file
 from .registry import ID_RE, LAYOUTS, _split_row_cells
@@ -579,6 +587,21 @@ def find_letter_labels(lines):
     return _letter_hits(mask_markdown(list(lines)))
 
 
+# One line per allowable kind that puts a token where that kind of label is read.
+_LABEL_PROBES = {"heading": "## {} x", "list": "- {} x", "table": "| {} | x |", "inline": "x {} x"}
+
+
+def reports_label(kind, token):
+    """True when the guard reports exactly this token as a label of this kind.
+
+    Config validation uses it, so an allow-list entry is always a token the guard would
+    otherwise report: a typo or a shape (regex, glob) can never be declared."""
+    probe = _LABEL_PROBES.get(kind)
+    if probe is None:
+        return False
+    return [(hit.kind, hit.token) for hit in find_letter_labels([probe.format(token)])] == [(kind, token)]
+
+
 # --------------------------------------------------------------------------- baseline
 
 def _baseline_error(reason, location):
@@ -709,6 +732,12 @@ def _collect(root, registry, force=False):
         "history": {"shallow": False},
         "blind_spots": list(BLIND_SPOTS),
     }
+    allowed = labels.allowed_tokens
+    if allowed:
+        # Present only when declared, so configurations without an allow-list keep their output.
+        audit["letter_label_guard"].update(
+            allowed_tokens={kind: list(tokens) for kind, tokens in allowed.items()},
+            allowed=0, allowed_hits=[])
     hits, issues = [], []
     if audit["status"] == "disabled":
         return hits, issues, audit
@@ -762,6 +791,16 @@ def _collect(root, registry, force=False):
         if in_labels:
             audit["letter_label_guard"]["scanned"].append(rel)
             for hit in _letter_hits(masked):
+                if hit.token in allowed.get(hit.kind, ()):
+                    # Declared domain term (orbital, Wyckoff site, lattice axis): counted and
+                    # listed, never silent, and never part of the baseline.
+                    section = audit["letter_label_guard"]
+                    section["allowed"] += 1
+                    if len(section["allowed_hits"]) < 50:
+                        section["allowed_hits"].append({"file": rel, "line": hit.line,
+                                                        "column": hit.column, "token": hit.token,
+                                                        "kind": hit.kind})
+                    continue
                 hits.append(("letter_label", rel, line_digest(lines[hit.line - 1]), hit))
     audit["full_name_guard"]["hits"] = sum(1 for h in hits if h[0] == "full_name")
     audit["letter_label_guard"]["hits"] = sum(1 for h in hits if h[0] == "letter_label")
@@ -781,12 +820,14 @@ def _issue_for(check, rel, hit):
             f"or '{hit.name}（{hit.token}）' on the same line",
             f"Run repo-ledger lookup {hit.entity} and copy the name exactly; code spans and fences "
             "are exempt.")
-    return Issue(
-        "ERR_LETTER_LABEL", location, "",
-        f"Ordinal with a letter ({hit.kind} label): {hit.token}",
-        "Number with digits only (levels as §2.1); refer to a thing by its ID and full name, "
-        "and to a section together with its file name. Historical text is covered only by the "
-        "committed naming baseline.")
+    suggestion = ("Number with digits only (levels as §2.1); refer to a thing by its ID and full "
+                  "name, and to a section together with its file name. Historical text is covered "
+                  "only by the committed naming baseline.")
+    if hit.kind in ALLOWABLE_LABEL_KINDS:
+        suggestion += (" A domain term that is not an ordinal (orbital 3d, Wyckoff site 8b, lattice "
+                       f"axis (c)) may be declared in letter_label_guard.allowed_tokens.{hit.kind}.")
+    return Issue("ERR_LETTER_LABEL", location, "",
+                 f"Ordinal with a letter ({hit.kind} label): {hit.token}", suggestion)
 
 
 def scan_naming(root, registry):
